@@ -53,6 +53,11 @@
       "description": "true when the application was sent but its time was never recorded; submit_time is then null. Only for submitted, interview, rejected, silent-closed. Absent otherwise (never false).",
       "const": true
     },
+    "ksp_id": {
+      "description": "Optional Linear issue id: KSP- plus digits. Omit the key when unset.",
+      "type": "string",
+      "pattern": "^KSP-[0-9]+$"
+    },
     "cv_version": {
       "description": "Label of the CV sent. Use the explicit marker \"legacy-unknown\" for migrated rows whose records never noted the CV; ad-hoc unknown markers are refused (the Rust validator also refuses them case-insensitively).",
       "type": "string",

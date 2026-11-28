@@ -264,6 +264,7 @@ pub fn cmd_apps(ledger: Option<PathBuf>, sub: AppsCmd) -> Result<()> {
                 submit_time,
                 submit_time_unknown: submit_time_unknown.then_some(true),
                 cv_version,
+                ksp_id: None,
             };
             al::validate_row(&row)?;
             note_ledger_legacy(&ledger)?;

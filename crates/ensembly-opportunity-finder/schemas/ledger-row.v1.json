@@ -24,6 +24,13 @@
     "cv_version": {
       "type": "string"
     },
+    "ksp_id": {
+      "description": "Optional Linear issue id: `KSP-` plus digits. Omitted when unset.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "link": {
       "type": "string"
     },

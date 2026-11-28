@@ -30,7 +30,7 @@ pub(crate) fn check_submit_time(t: &str) -> anyhow::Result<()> {
 /// Checks for a new row. A sent status still needs a time or `submit_time_unknown`.
 pub fn validate_row(r: &Row) -> anyhow::Result<()> {
     validate_stored_row(r)?;
-    ensembly_schema::check_row_submit_time(r).map_err(anyhow::Error::msg)?;
+    ensembly_schema::Checked::check(r).map_err(anyhow::Error::msg)?;
     Ok(())
 }
 
@@ -170,7 +170,8 @@ fn raw_legacy_submit_time(line: &str) -> bool {
 /// Parse JSONL (blank lines ignored). Errors name the 1-based line.
 /// A stored row that breaks a newer per-row rule is kept. Its rule text is
 /// listed in [`LedgerRead::legacy`]. Invalid JSON, unknown fields, duplicate
-/// keys, and a bad version stay errors. New appends still use [`validate_row`].
+/// keys, a bad version, and a malformed `ksp_id` stay errors. New appends still
+/// use [`validate_row`].
 pub fn read_ledger(text: &str) -> anyhow::Result<LedgerRead> {
     let mut rows = Vec::new();
     let mut legacy_submit_time = Vec::new();
@@ -182,6 +183,8 @@ pub fn read_ledger(text: &str) -> anyhow::Result<LedgerRead> {
         let line_no = i + 1;
         let omitted_time = raw_legacy_submit_time(line);
         let (decoded, check) = ensembly_schema::decode_line_without_check::<Row>(line)
+            .map_err(|e| anyhow::anyhow!("line {line_no}: {e}"))?;
+        ensembly_schema::check_ksp_id(decoded.value.ksp_id.as_deref())
             .map_err(|e| anyhow::anyhow!("line {line_no}: {e}"))?;
         if omitted_time {
             legacy_submit_time.push(line_no);
@@ -315,6 +318,7 @@ fn same_state_key(r: &Row) -> Row {
         submit_time: r.submit_time.as_deref().map(t),
         submit_time_unknown: r.submit_time_unknown,
         cv_version: t(&r.cv_version),
+        ksp_id: r.ksp_id.as_deref().map(t),
     }
 }
 
@@ -981,7 +985,7 @@ pub(crate) mod tests {
 
     /// Every field Rust can write is in the schema, and nothing else.
     fn assert_schema_keys_match_rust(props: &serde_json::Map<String, serde_json::Value>) {
-        let full = r#"{"company":"A","role":"R","link":"https://x.test/1","apply_url":"https://x.test/1/application","status":"rejected","submit_time":null,"submit_time_unknown":true,"cv_version":"v"}"#;
+        let full = r#"{"company":"A","role":"R","link":"https://x.test/1","apply_url":"https://x.test/1/application","status":"rejected","submit_time":null,"submit_time_unknown":true,"cv_version":"v","ksp_id":"KSP-7"}"#;
         let full: serde_json::Value =
             serde_json::to_value(&parse_ledger(full).unwrap()[0]).unwrap();
         let mut rust_keys: Vec<_> = full.as_object().unwrap().keys().cloned().collect();
@@ -1038,6 +1042,86 @@ pub(crate) mod tests {
         if let Some(t) = o["submit_time"].as_str() {
             assert!(time_re.is_match(t), "{t}");
         }
+    }
+
+    fn prepared_row(ksp_id: Option<&str>) -> String {
+        let mut line = serde_json::json!({
+            "company": "Acme Fictional",
+            "role": "Engineer, Widgets",
+            "link": "https://example.test/j/ksp",
+            "status": "prepared",
+            "submit_time": null,
+            "cv_version": "cv-sample-1"
+        });
+        if let Some(id) = ksp_id {
+            line["ksp_id"] = serde_json::Value::String(id.to_string());
+        }
+        line.to_string()
+    }
+
+    #[test]
+    fn ksp_id_valid_and_absent_pass_validation() {
+        let with = parse_ledger(&prepared_row(Some("KSP-7"))).expect("KSP-7");
+        assert_eq!(with[0].ksp_id.as_deref(), Some("KSP-7"));
+        validate_row(&with[0]).expect("KSP-7 validates");
+
+        let without = parse_ledger(&prepared_row(None)).expect("absent");
+        assert_eq!(without[0].ksp_id, None);
+        validate_row(&without[0]).expect("absent ksp_id validates");
+    }
+
+    #[test]
+    fn ksp_id_malformed_fails_validation() {
+        for bad in ["ksp-7", "KSP-", "KSP-7a", "JIRA-1", ""] {
+            let err = parse_ledger(&prepared_row(Some(bad))).expect_err(bad);
+            let msg = err.to_string();
+            assert!(
+                msg.contains("ksp_id") && msg.contains("^KSP-[0-9]+$"),
+                "{bad}: {msg}"
+            );
+            let mut row = parse_ledger(&prepared_row(None)).unwrap().remove(0);
+            row.ksp_id = Some(bad.to_string());
+            let err = validate_row(&row).expect_err(bad);
+            assert!(err.to_string().contains("ksp_id"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn omitted_ksp_id_serializes_without_the_field() {
+        let row = parse_ledger(&prepared_row(None)).unwrap().remove(0);
+        let out = serde_json::to_string(&row).unwrap();
+        assert!(!out.contains("ksp_id"), "{out}");
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(value.get("ksp_id").is_none(), "{value}");
+    }
+
+    #[test]
+    fn ksp_id_schema_pattern_matches_rust() {
+        let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
+        let pattern = schema["properties"]["ksp_id"]["pattern"]
+            .as_str()
+            .expect("ksp_id pattern");
+        assert_eq!(pattern, "^KSP-[0-9]+$");
+        let re = regex::Regex::new(pattern).unwrap();
+        for (id, ok) in [
+            ("KSP-7", true),
+            ("KSP-42", true),
+            ("ksp-7", false),
+            ("KSP-", false),
+            ("KSP-7a", false),
+            ("JIRA-1", false),
+            ("", false),
+        ] {
+            assert_eq!(re.is_match(id), ok, "schema {id}");
+            let mut row = parse_ledger(&prepared_row(None)).unwrap().remove(0);
+            row.ksp_id = Some(id.to_string());
+            assert_eq!(validate_row(&row).is_ok(), ok, "rust {id}");
+        }
+        assert!(schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|k| k != "ksp_id"));
     }
 
     #[test]

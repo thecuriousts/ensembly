@@ -163,6 +163,7 @@ fn same_payload(left: &LedgerRow, right: &LedgerRow) -> bool {
         && left.submit_time.as_deref().map(str::trim) == right.submit_time.as_deref().map(str::trim)
         && left.submit_time_unknown == right.submit_time_unknown
         && left.cv_version.trim() == right.cv_version.trim()
+        && left.ksp_id.as_deref() == right.ksp_id.as_deref()
 }
 
 fn normalize_url(url: Option<&str>) -> Option<String> {

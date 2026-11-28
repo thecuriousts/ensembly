@@ -33,6 +33,9 @@ pub struct LedgerRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submit_time_unknown: Option<bool>,
     pub cv_version: String,
+    /// Optional Linear issue id: `KSP-` plus digits. Omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ksp_id: Option<String>,
 }
 
 /// When a sent application went out. Read from `submit_time` and `submit_time_unknown`.
@@ -76,6 +79,7 @@ impl Checked for LedgerRow {
     }
 
     fn check(&self) -> Result<(), String> {
+        check_ksp_id(self.ksp_id.as_deref())?;
         check_row_submit_time(self)
     }
 }
@@ -132,6 +136,22 @@ fn reject_bad_unknown_flag(
 
 pub fn check_submit_time(t: &str) -> Result<(), String> {
     crate::url::check_submit_time(t)
+}
+
+/// Absent is valid. A present id is `KSP-` plus one or more digits.
+pub fn check_ksp_id(id: Option<&str>) -> Result<(), String> {
+    match id {
+        None => Ok(()),
+        Some(id) if ksp_id_well_formed(id) => Ok(()),
+        Some(id) => Err(format!("ksp_id {id:?} does not match ^KSP-[0-9]+$")),
+    }
+}
+
+fn ksp_id_well_formed(id: &str) -> bool {
+    let Some(digits) = id.strip_prefix("KSP-") else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 pub fn check_row_submit_time(r: &LedgerRow) -> Result<(), String> {

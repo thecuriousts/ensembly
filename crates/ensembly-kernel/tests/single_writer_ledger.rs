@@ -35,6 +35,7 @@ fn row(link: &str, status: Status, cv: &str) -> LedgerRow {
         },
         submit_time_unknown: None,
         cv_version: cv.into(),
+        ksp_id: None,
     }
 }
 
@@ -345,6 +346,7 @@ fn legacy_rejected_row_allows_a_later_stage_and_the_same_stage_conflicts() {
         submit_time: None,
         submit_time_unknown: None,
         cv_version: "cv-sample-1".into(),
+        ksp_id: None,
     };
     assert!(writer.append_ledger(&withdrawn).unwrap().appended);
     let after_stage = fs::read(&path).unwrap();

@@ -19,6 +19,7 @@ Code: `crates/ensembly-opportunity-finder/src/application_ledger.rs` (kernel fea
 | `submit_time` | RFC 3339 / ISO 8601 with any numeric offset or `Z`/`z` (UTC). `null` for `prepared`, and for `withdrawn` when the application was dropped before sending (operator decision, 26 Oct 2026). A stored `submitted`, `interview`, `rejected`, or `silent-closed` row may omit the key, or use `null` or a blank string, when the time was never recorded. Readers keep that line, do not invent a timestamp, and warn. A new append still requires a time or `submit_time_unknown: true`. Exports show a missing sent time as `unknown`. |
 | `submit_time_unknown` | Optional, only `true`. Says the application was sent but its time was never recorded (legacy records); `submit_time` is then null. Allowed only for `submitted`, `interview`, `rejected`, `silent-closed`, the statuses that otherwise need a time, so no one has to invent one. `prepared` and `withdrawn` already accept a null time. Exports show `unknown`. |
 | `cv_version` | Non-blank label of the CV that was sent. `legacy-unknown` is the one explicit marker for rows migrated from records that never noted the CV (operator decision, 26 Oct 2026); ad-hoc markers such as `unknown`, `n/a`, `tbd` are refused. |
+| `ksp_id` | Optional Linear issue id, `KSP-` plus digits. Omitted when unset. A value that does not match is an error. |
 
 Unknown fields are refused, so personal details (phone, address) cannot ride along.
 
@@ -82,10 +83,10 @@ and exits 0. `ensembly apps validate --strict` prints the same warning and
 exits 1. The ledger has no `status` subcommand; validate is the check.
 Export, append, `record apps import`, and `record apps compare` use the same
 read. They warn and do not fail on these lines. Invalid JSON, unknown fields,
-duplicate keys, and a bad version stay errors. Every other per-row rule on a
-stored line is the same kind of warning (`legacy: <rule>`, with the line
-number): a blank company, role, or CV, an ad-hoc CV marker, a non-https link
-or `apply_url`, a timestamp that is not RFC 3339, and an illegal
+duplicate keys, a bad version, and a malformed `ksp_id` stay errors. Every
+other per-row rule on a stored line is the same kind of warning (`legacy: <rule>`,
+with the line number): a blank company, role, or CV, an ad-hoc CV marker, a
+non-https link or `apply_url`, a timestamp that is not RFC 3339, and an illegal
 `submit_time_unknown`. `apps validate` still exits 0. `--strict` exits 1 and
 names each rule. A new append is still checked strictly and writes nothing
 when the new row breaks a rule.
