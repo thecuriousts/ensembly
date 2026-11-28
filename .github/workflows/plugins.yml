@@ -39,7 +39,7 @@ jobs:
           python3 -m pip install --quiet jsonschema
           python3 scripts/validate_cursor_manifests.py
       - name: install.sh release checksums
-        run: python3 -m unittest scripts.test_install_release
+        run: python3 -m unittest scripts.test_install_release scripts.test_install_features
       - name: release-resolve
         run: python3 -m unittest scripts.test_release_resolve scripts.test_check_action_pins
       - name: workflow action pin SHAs

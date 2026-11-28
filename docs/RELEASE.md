@@ -87,4 +87,4 @@ shasum -a 256 -c SHA256SUMS
 scripts/verify-release-checksums DIR
 ```
 
-`scripts/install.sh` tries the matching asset from [releases/latest](https://github.com/thecuriousts/ensembly/releases/latest) first (checksum verified), then falls back to `cargo install`. Pass `--from-source` to skip the release lookup. GitHub only serves **published** releases on `releases/latest`; draft assets require a manual download until the owner publishes.
+`scripts/install.sh` tries the matching asset from [releases/latest](https://github.com/thecuriousts/ensembly/releases/latest) first (checksum verified), then falls back to `cargo install` with the features already enabled. Pass `--from-source` to skip the release lookup, and `--features` or `ENSEMBLY_FEATURES` to override. If that list cannot be read, or a release asset lacks a feature the installed binary had, the script warns on stderr. GitHub only serves **published** releases on `releases/latest`; draft assets require a manual download until the owner publishes.

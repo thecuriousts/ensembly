@@ -6,7 +6,7 @@ set -eu
 
 usage() {
   cat <<'EOF'
-usage: scripts/install.sh [--harness cursor|claude|grok|cli|all] [--prefix DIR] [--update] [--from-source] [--dry-run]
+usage: scripts/install.sh [--harness cursor|claude|grok|cli|all] [--prefix DIR] [--update] [--from-source] [--features LIST] [--dry-run]
 
   --harness H   what to wire after the CLI is installed (default: cli)
                   cli     the `ensembly` binary only
@@ -17,6 +17,10 @@ usage: scripts/install.sh [--harness cursor|claude|grok|cli|all] [--prefix DIR] 
   --prefix DIR  install root; the binary lands in DIR/bin (default: cargo's own)
   --update      git pull --ff-only in this checkout, then reinstall
   --from-source skip GitHub release assets; build with cargo only
+  --features LIST
+                comma-separated cargo features for a source build.
+                Default: features already enabled on the installed binary.
+                ENSEMBLY_FEATURES is that list when this flag is omitted.
   --dry-run     print every command, run none
 EOF
 }
@@ -82,6 +86,8 @@ PREFIX=
 UPDATE=0
 FROM_SOURCE=0
 DRY_RUN=0
+FEATURES_SET=0
+FEATURES_RAW=
 while [ $# -gt 0 ]; do
   case $1 in
     --harness) [ $# -ge 2 ] || { usage >&2; exit 2; }; HARNESS=$2; shift 2 ;;
@@ -90,11 +96,17 @@ while [ $# -gt 0 ]; do
     --prefix=*) PREFIX=${1#--prefix=}; shift ;;
     --update) UPDATE=1; shift ;;
     --from-source) FROM_SOURCE=1; shift ;;
+    --features) [ $# -ge 2 ] || { usage >&2; exit 2; }; FEATURES_SET=1; FEATURES_RAW=$2; shift 2 ;;
+    --features=*) FEATURES_SET=1; FEATURES_RAW=${1#--features=}; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'error: unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
 done
+if [ "$FEATURES_SET" = 0 ] && [ "${ENSEMBLY_FEATURES+x}" = x ]; then
+  FEATURES_SET=1
+  FEATURES_RAW=$ENSEMBLY_FEATURES
+fi
 case $HARNESS in
   cursor|claude|grok|cli|all) ;;
   *) printf 'error: --harness must be cursor, claude, grok, cli or all (got %s)\n' "$HARNESS" >&2; exit 2 ;;
@@ -249,7 +261,220 @@ if [ "$UPDATE" = 1 ]; then
   run git -C "$REPO" pull --ff-only
 fi
 
+# Keep cargo features already enabled (opportunity-finder and any later pack).
+# BIN/ensembly-features records the list. `ensembly features` is the report;
+# an older binary is probed with `ensembly apps --help` (exit 0 means the pack).
+# feat_names is the space-separated result of the collectors below.
+
+collect_feature_names() {
+  text=$1
+  status=0
+  names=$(printf '%s\n' "$text" | awk '
+    /^[[:space:]]*$/ { next }
+    /^[[:space:]]*#/ { next }
+    {
+      gsub(/,/, " ")
+      n = split($0, parts, /[[:space:]]+/)
+      for (i = 1; i <= n; i++) {
+        if (parts[i] == "") continue
+        if (parts[i] !~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/) exit 2
+        print parts[i]
+      }
+    }
+  ') || status=$?
+  if [ "$status" -ne 0 ]; then
+    return 1
+  fi
+  feat_names=$(printf '%s\n' "$names" | awk 'NF { print }' | sort -u | awk '
+    NF { if (line != "") line = line " "; line = line $0 }
+    END { printf "%s", line }
+  ')
+}
+
+installed_bin_path() {
+  if [ -n "$PREFIX" ]; then
+    printf '%s\n' "$PREFIX/bin/ensembly"
+  else
+    root_bin=$(cargo_install_root)
+    printf '%s\n' "${root_bin}/bin/ensembly"
+  fi
+}
+
+# Sets feat_names. Exit 0 when the report is readable.
+probe_binary_features() {
+  bin=$1
+  status=0
+  out=$("$bin" features 2>/dev/null) || status=$?
+  if [ "$status" -eq 0 ]; then
+    collect_feature_names "$out" || return 1
+    return 0
+  fi
+  if [ "$status" -ne 2 ]; then
+    return 1
+  fi
+  status=0
+  "$bin" apps --help >/dev/null 2>&1 || status=$?
+  if [ "$status" -eq 0 ]; then
+    feat_names=opportunity-finder
+    return 0
+  fi
+  if [ "$status" -eq 2 ]; then
+    feat_names=
+    return 0
+  fi
+  return 1
+}
+
+# Binary report union the recorded file. Missing binary and missing file is
+# an empty list (a first install). A binary that will not answer, with no
+# readable file, is unknown.
+probe_installed_features() {
+  bin=$1
+  file="$(dirname -- "$bin")/ensembly-features"
+  from_bin=
+  from_file=
+  have_bin=0
+  have_file=0
+  if [ -x "$bin" ] && probe_binary_features "$bin"; then
+    have_bin=1
+    from_bin=$feat_names
+  fi
+  if [ -f "$file" ]; then
+    text=$(cat "$file" 2>/dev/null) || text=
+    if collect_feature_names "$text"; then
+      have_file=1
+      from_file=$feat_names
+    fi
+  fi
+  if [ "$have_bin" = 1 ] || [ "$have_file" = 1 ]; then
+    collect_feature_names "$from_bin $from_file"
+    return 0
+  fi
+  if [ ! -e "$bin" ] && [ ! -f "$file" ]; then
+    feat_names=
+    return 0
+  fi
+  return 1
+}
+
+# shellcheck disable=SC2086
+features_missing() {
+  prev=$1
+  next=$2
+  missing=
+  for name in $prev; do
+    case " $next " in
+      *" $name "*) ;;
+      *) missing="$missing $name" ;;
+    esac
+  done
+  printf '%s' "${missing# }"
+}
+
+warn_features_unknown() {
+  extra=
+  if [ "${RELEASE_OK:-0}" = 1 ]; then
+    extra=' The release asset was installed.'
+  fi
+  warn "features unknown:${extra} could not read enabled features from the installed ensembly. Optional packs may be dropped, including opportunity-finder (ensembly apps). Restore with: sh scripts/install.sh --from-source --features opportunity-finder"
+}
+
+warn_dropped() {
+  shown=$(printf '%s' "$1" | tr ' ' ',')
+  extra=
+  if [ "${RELEASE_OK:-0}" = 1 ]; then
+    extra=' The release asset was installed.'
+  fi
+  warn "dropped features: ${shown}.${extra} This install does not enable them. Restore with: sh scripts/install.sh --from-source --features ${shown}"
+}
+
+record_features() {
+  dir=$1
+  list=$2
+  dest=$dir/ensembly-features
+  printf '+ record features in %s\n' "$dest"
+  if [ "$DRY_RUN" = 1 ]; then
+    return 0
+  fi
+  tmp=$(mktemp "$dir/ensembly-features.XXXXXX") || die "mktemp failed"
+  {
+    printf '%s\n' '# ensembly cargo features, one name per line'
+    # shellcheck disable=SC2086
+    for name in $list; do
+      printf '%s\n' "$name"
+    done
+  } > "$tmp"
+  mv "$tmp" "$dest"
+}
+
+source_install() {
+  set -- cargo install --path "$REPO/crates/ensembly-kernel" --locked --force --bin ensembly
+  if [ -n "$BUILD_FEATURES" ]; then
+    set -- "$@" --features "$(printf '%s' "$BUILD_FEATURES" | tr ' ' ',')"
+  fi
+  if [ -n "$PREFIX" ]; then
+    set -- "$@" --root "$PREFIX"
+  fi
+  run "$@"
+  if [ -n "$PREFIX" ]; then
+    BIN_DIR=$PREFIX/bin
+  else
+    BIN_DIR=$(CDPATH='' cd -- "$(cargo_install_root)" && pwd)/bin
+  fi
+}
+
+warn_source_feature_loss() {
+  if [ "$PREV_KNOWN" = 0 ]; then
+    warn_features_unknown
+    return 0
+  fi
+  dropped=$(features_missing "$PREV_FEATURES" "$BUILD_FEATURES")
+  if [ -n "$dropped" ]; then
+    warn_dropped "$dropped"
+  fi
+}
+
+note_release_feature_loss() {
+  if [ "$PREV_KNOWN" = 0 ]; then
+    warn_features_unknown
+    rm -f "$BIN_DIR/ensembly-features"
+    return 0
+  fi
+  if ! probe_binary_features "$BIN_DIR/ensembly"; then
+    if [ -n "$PREV_FEATURES" ]; then
+      warn_dropped "$PREV_FEATURES"
+    fi
+    rm -f "$BIN_DIR/ensembly-features"
+    return 0
+  fi
+  new_features=$feat_names
+  wanted=$PREV_FEATURES
+  if [ "$FEATURES_SET" = 1 ] && collect_feature_names "$PREV_FEATURES $BUILD_FEATURES"; then
+    wanted=$feat_names
+  fi
+  dropped=$(features_missing "$wanted" "$new_features")
+  if [ -n "$dropped" ]; then
+    warn_dropped "$dropped"
+  fi
+  record_features "$BIN_DIR" "$new_features"
+}
+
 # --- CLI ---
+BUILD_FEATURES=
+if [ "$FEATURES_SET" = 1 ]; then
+  collect_feature_names "$FEATURES_RAW" || die "invalid feature name in --features / ENSEMBLY_FEATURES"
+  BUILD_FEATURES=$feat_names
+fi
+PREV_KNOWN=0
+PREV_FEATURES=
+if probe_installed_features "$(installed_bin_path)"; then
+  PREV_KNOWN=1
+  PREV_FEATURES=$feat_names
+fi
+if [ "$FEATURES_SET" = 0 ] && [ "$PREV_KNOWN" = 1 ]; then
+  BUILD_FEATURES=$PREV_FEATURES
+fi
+
 RELEASE_OK=0
 if [ "$FROM_SOURCE" = 0 ] && [ -n "$target" ] && command -v curl >/dev/null 2>&1; then
   if [ "$DRY_RUN" = 1 ]; then
@@ -268,16 +493,11 @@ if [ "$RELEASE_OK" = 0 ]; then
   if [ "$FROM_SOURCE" = 0 ]; then
     warn "no matching release for $target; building from source with cargo"
   fi
-  if [ -n "$PREFIX" ]; then
-    run cargo install --path "$REPO/crates/ensembly-kernel" --locked --force --bin ensembly --root "$PREFIX"
-    BIN_DIR=$PREFIX/bin
-  elif [ "$DRY_RUN" = 1 ]; then
-    run cargo install --path "$REPO/crates/ensembly-kernel" --locked --force --bin ensembly
-    BIN_DIR=$(CDPATH='' cd -- "$(cargo_install_root)" && pwd)/bin
-  else
-    run cargo install --path "$REPO/crates/ensembly-kernel" --locked --force --bin ensembly
-    BIN_DIR=$(CDPATH='' cd -- "$(cargo_install_root)" && pwd)/bin
-  fi
+  warn_source_feature_loss
+  source_install
+  record_features "$BIN_DIR" "$BUILD_FEATURES"
+else
+  note_release_feature_loss
 fi
 case :${PATH}: in
   *:"$BIN_DIR":*) ;;
