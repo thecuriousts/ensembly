@@ -265,3 +265,69 @@ class InstallReleaseDropsFeature(unittest.TestCase):
         self.assertIn("dropped features: opportunity-finder", proc.stderr)
         self.assertIn("--from-source --features opportunity-finder", proc.stderr)
         self.assertFalse(cargo_log.exists())
+
+    def test_release_drop_then_source_update_restores_opportunity_finder(self) -> None:
+        body = RELEASE_WITHOUT_PACK.encode()
+        asset = build_tarball_bytes(body)
+        ReleaseHandler.asset_body = asset
+        ReleaseHandler.sums_body = f"{sha256_bytes(asset)}  {ASSET}\n".encode()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ReleaseHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        port = server.server_address[1]
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
+        prefix = root / "prefix"
+        cargo_log = root / "cargo.args"
+        try:
+            write_exe(prefix / "bin" / "ensembly", OLD_WITH_APPS)
+            stub = root / "stub"
+            write_exe(
+                stub / "cargo",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CARGO_ARGS\"\nexit 0\n",
+            )
+            write_exe(stub / "git", "#!/bin/sh\nexit 0\n")
+            env = os.environ.copy()
+            env.pop("ENSEMBLY_FEATURES", None)
+            env["HOME"] = str(root / "home")
+            Path(env["HOME"]).mkdir()
+            env["ENSEMBLY_RELEASE_REPO"] = f"http://127.0.0.1:{port}"
+            env["CARGO_ARGS"] = str(cargo_log)
+            env["PATH"] = f"{stub}{os.pathsep}{env.get('PATH', '')}"
+            release = subprocess.run(
+                ["sh", str(INSTALL), "--harness", "cli", "--prefix", str(prefix)],
+                cwd=REPO,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            source = subprocess.run(
+                [
+                    "sh",
+                    str(INSTALL),
+                    "--harness",
+                    "cli",
+                    "--prefix",
+                    str(prefix),
+                    "--update",
+                    "--from-source",
+                ],
+                cwd=REPO,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+        release_text = release.stdout + release.stderr
+        self.assertEqual(release.returncode, 0, release_text)
+        self.assertIn("dropped features: opportunity-finder", release.stderr)
+        self.assertIn("--from-source --features opportunity-finder", release.stderr)
+        source_text = source.stdout + source.stderr
+        self.assertEqual(source.returncode, 0, source_text)
+        logged = cargo_log.read_text() if cargo_log.exists() else ""
+        self.assertIn("--features opportunity-finder", logged)
+        recorded = (prefix / "bin" / "ensembly-features").read_text()
+        self.assertIn("opportunity-finder", recorded)

@@ -487,6 +487,95 @@ mod tests {
     use super::*;
     use ensembly_memory::TrajectoryType;
     use ensembly_schema::ViewContract;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// `tempfile` applies the process umask. A umask of 0777 leaves mode 000,
+    /// and the owner then cannot create children. chmod restores traverse.
+    fn chmod_if_owner_cannot_traverse(path: &Path) {
+        if path == Path::new("/") {
+            return;
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        if meta.is_dir() && meta.permissions().mode() & 0o100 == 0 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|e| panic!("chmod {}: {e}", path.display()));
+        }
+    }
+
+    fn traversable_tempdir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap_or_else(|_| {
+            tempfile::tempdir_in(std::env::current_dir().expect("cwd")).expect("temp dir")
+        });
+        chmod_if_owner_cannot_traverse(dir.path());
+        dir
+    }
+
+    fn create_traversable(path: &Path) {
+        let mut acc = PathBuf::new();
+        for component in path.components() {
+            acc.push(component);
+            if acc.as_os_str().is_empty() || acc == Path::new("/") {
+                continue;
+            }
+            if !acc.exists() {
+                std::fs::create_dir(&acc)
+                    .unwrap_or_else(|e| panic!("create {}: {e}", acc.display()));
+            }
+            chmod_if_owner_cannot_traverse(&acc);
+        }
+    }
+
+    /// Sibling of the crate directory is inside the temp dir when that dir's
+    /// canonical path is an ancestor of the checkout. Pick a writable parent
+    /// that is actually outside it.
+    fn foreign_record_root() -> PathBuf {
+        let temp = std::env::temp_dir();
+        let anchor = record_anchor();
+        let env_log = std::env::var_os("ENSEMBLY_RECORD_LOG").map(PathBuf::from);
+        let token = format!(
+            "foreign-record-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let mut bases = Vec::new();
+        if let Some(parent) = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| cwd.parent().map(|p| p.to_path_buf()))
+        {
+            bases.push(parent);
+        }
+        bases.push(PathBuf::from("/var/tmp"));
+        if let Some(parent) = normalize_path(&temp).parent() {
+            if parent != Path::new("/") {
+                bases.push(parent.to_path_buf());
+            }
+        }
+        for base in bases {
+            if !base.is_dir() {
+                continue;
+            }
+            let root = base.join(&token);
+            let log = root.join("data").join("local").join("events.jsonl");
+            if under_temp(&log, &temp) || under_data_local(&log, &anchor) {
+                continue;
+            }
+            if env_log.as_ref().is_some_and(|env| same_path(&log, env)) {
+                continue;
+            }
+            let probe = base.join(format!(".ensembly-probe-{token}"));
+            if std::fs::create_dir(&probe).is_err() {
+                continue;
+            }
+            let _ = std::fs::remove_dir(&probe);
+            return root;
+        }
+        panic!("no writable directory outside the temp dir for the foreign tree");
+    }
 
     #[test]
     fn json_numeric_accepts_floats() {
@@ -583,9 +672,9 @@ mod tests {
 
     #[test]
     fn data_local_is_anchored_and_refuses_traversal_symlink_and_foreign_trees() {
-        let anchor = tempfile::tempdir().unwrap();
+        let anchor = traversable_tempdir();
         let temp = Path::new("/tmp/record-sandbox");
-        let foreign = tempfile::tempdir().unwrap();
+        let foreign = traversable_tempdir();
         let foreign_log = foreign
             .path()
             .join("data")
@@ -608,7 +697,7 @@ mod tests {
             "parent traversal"
         );
 
-        let other = tempfile::tempdir().unwrap();
+        let other = traversable_tempdir();
         let sibling = {
             let name = other.path().file_name().unwrap();
             anchor
@@ -625,9 +714,9 @@ mod tests {
             "traversal into another tree"
         );
 
-        let outside = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(outside.path().join("data").join("local")).unwrap();
-        std::fs::create_dir_all(anchor.path().join("data")).unwrap();
+        let outside = traversable_tempdir();
+        create_traversable(&outside.path().join("data").join("local"));
+        create_traversable(&anchor.path().join("data"));
         std::os::unix::fs::symlink(
             outside.path().join("data").join("local"),
             anchor.path().join("data").join("local"),
@@ -643,12 +732,18 @@ mod tests {
             "symlinked data/local"
         );
 
-        let outside_root = std::env::current_dir()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(format!("foreign-record-{}", std::process::id()));
+        let outside_root = foreign_record_root();
         let outside_log = outside_root.join("data").join("local").join("events.jsonl");
+        assert!(
+            !under_temp(&outside_log, &std::env::temp_dir()),
+            "foreign log fell inside the temp dir: {}",
+            outside_log.display()
+        );
+        assert!(
+            !under_data_local(&outside_log, &record_anchor()),
+            "foreign log fell inside data/local: {}",
+            outside_log.display()
+        );
         let err = call_tool(
             "record_commit",
             &json!({
