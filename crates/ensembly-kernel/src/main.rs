@@ -258,6 +258,8 @@ enum MissionsCmd {
 enum Commands {
     /// Print kernel version + law banner
     Version,
+    /// Print enabled cargo features, one name per line.
+    Features,
     /// Versions, harness and plugin state. Exit 0 healthy or offline, 1 broken install or store, 2 usage.
     Doctor {
         /// Skip the latest-tag lookup.
@@ -1237,8 +1239,10 @@ fn pulse_resolve_cmd(cfg: &pc::PulseCfg, req: ps::ResolveRequest, json: bool) ->
 }
 
 fn should_skip_eager_config(cli: &Cli) -> bool {
-    matches!(cli.cmd, Commands::Version | Commands::Init { .. })
-        || (cli.db.is_some() && cli.memory.is_some())
+    matches!(
+        cli.cmd,
+        Commands::Version | Commands::Features | Commands::Init { .. }
+    ) || (cli.db.is_some() && cli.memory.is_some())
         || (cli.db.is_some() ^ cli.memory.is_some())
 }
 
@@ -1303,6 +1307,7 @@ impl Ctx {
 fn dispatch(ctx: &Ctx, cmd: Commands) -> Result<()> {
     match cmd {
         Commands::Version => cmd_version(),
+        Commands::Features => cmd_features(),
         Commands::Doctor { offline, json } => {
             cmd_doctor(&ctx.db_path, offline, json, ctx.config_problem.as_ref())
         }
@@ -1531,6 +1536,24 @@ fn cmd_version() -> Result<()> {
     println!("{}", kernel_version());
     println!("private_paths: {:?}", private_path_patterns());
     println!("law: Node src/* legacy; ensembly-kernel is control SoT");
+    Ok(())
+}
+
+fn enabled_feature_names() -> &'static [&'static str] {
+    #[cfg(feature = "opportunity-finder")]
+    {
+        &["opportunity-finder"]
+    }
+    #[cfg(not(feature = "opportunity-finder"))]
+    {
+        &[]
+    }
+}
+
+fn cmd_features() -> Result<()> {
+    for name in enabled_feature_names() {
+        println!("{name}");
+    }
     Ok(())
 }
 
@@ -2887,4 +2910,19 @@ fn gate_via_runtime(
     );
     eprintln!("GATE_OK via=runtime decision={decision} id={resolved_id}");
     Ok(())
+}
+
+#[cfg(test)]
+mod feature_report {
+    use super::enabled_feature_names;
+
+    #[test]
+    fn report_matches_this_build() {
+        let names = enabled_feature_names();
+        if cfg!(feature = "opportunity-finder") {
+            assert_eq!(names, ["opportunity-finder"]);
+        } else {
+            assert!(names.is_empty(), "{names:?}");
+        }
+    }
 }
