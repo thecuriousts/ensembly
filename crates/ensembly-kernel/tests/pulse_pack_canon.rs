@@ -84,9 +84,15 @@ fn python_eval(code: &str, args: &[&std::ffi::OsStr]) -> Output {
         .unwrap_or_else(|e| panic!("python3 not found: differential test cannot run ({e})"))
 }
 
-fn ensembly(args: &[&std::ffi::OsStr]) -> Output {
+/// Same layout as `scripts/stranger-test.sh`: host config cannot leak into stderr.
+fn ensembly_isolated(root: &Path, args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ensembly"))
         .args(args)
+        .env("HOME", root.join("home"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
         .output()
         .expect("run ensembly")
 }
@@ -376,14 +382,21 @@ fn rust_from_db_reproduces_goldens_and_leaves_db_untouched() {
 
 #[test]
 fn cli_canon_and_pack_check_reproduce_goldens() {
+    let isolated = tempfile::tempdir().unwrap();
+    for name in ["home", "config", "data", "state", "cache"] {
+        fs::create_dir_all(isolated.path().join(name)).unwrap();
+    }
     for d in pack_vectors() {
         let input = d.join("input.json");
-        let check = ensembly(&[
-            os("pulse"),
-            os("pack-check"),
-            input.as_os_str(),
-            os("--json"),
-        ]);
+        let check = ensembly_isolated(
+            isolated.path(),
+            &[
+                os("pulse"),
+                os("pack-check"),
+                input.as_os_str(),
+                os("--json"),
+            ],
+        );
         let want = fs::read(d.join("check.json")).unwrap();
         assert_eq!(check.stdout, want, "{}", d.display());
         let v: serde_json::Value = serde_json::from_slice(&want).unwrap();
@@ -391,7 +404,10 @@ fn cli_canon_and_pack_check_reproduce_goldens() {
             check.status.code(),
             Some(v["exit"].as_i64().unwrap() as i32)
         );
-        let c = ensembly(&[os("pulse"), os("canon"), input.as_os_str()]);
+        let c = ensembly_isolated(
+            isolated.path(),
+            &[os("pulse"), os("canon"), input.as_os_str()],
+        );
         match fs::read(d.join("canonical.json")) {
             Ok(bytes) => {
                 assert_eq!(c.status.code(), Some(0), "{c:?}");
@@ -407,17 +423,20 @@ fn cli_canon_and_pack_check_reproduce_goldens() {
     for d in db_vectors() {
         let (_tmp, db, at, host) = build_db(&d);
         let before = snapshot(&db);
-        let c = ensembly(&[
-            os("pulse"),
-            os("--pulse-db"),
-            db.as_os_str(),
-            os("canon"),
-            os("--from-db"),
-            os("--exported-at"),
-            os(&at),
-            os("--host"),
-            os(&host),
-        ]);
+        let c = ensembly_isolated(
+            isolated.path(),
+            &[
+                os("pulse"),
+                os("--pulse-db"),
+                db.as_os_str(),
+                os("canon"),
+                os("--from-db"),
+                os("--exported-at"),
+                os(&at),
+                os("--host"),
+                os(&host),
+            ],
+        );
         assert_eq!(c.status.code(), Some(0), "{c:?}");
         assert_eq!(c.stdout, fs::read(d.join("canonical.json")).unwrap());
         assert_untouched(&db, &before);

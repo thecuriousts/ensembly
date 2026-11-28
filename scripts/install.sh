@@ -456,7 +456,13 @@ note_release_feature_loss() {
   if [ -n "$dropped" ]; then
     warn_dropped "$dropped"
   fi
-  record_features "$BIN_DIR" "$new_features"
+  # A release binary that omits a pack must not erase it from the recorded
+  # list. The next source update unions that file with the binary probe.
+  if collect_feature_names "$wanted $new_features"; then
+    record_features "$BIN_DIR" "$feat_names"
+  else
+    record_features "$BIN_DIR" "$new_features"
+  fi
 }
 
 # --- CLI ---
