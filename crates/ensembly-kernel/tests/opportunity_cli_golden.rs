@@ -641,3 +641,47 @@ fn adopt_seal_then_append_refuses_the_wrong_hash_an_existing_seal_and_invalid_by
     );
     see(&second, false, "seal already exists");
 }
+
+fn ksp_line(id: Option<&str>) -> String {
+    let mut row = serde_json::json!({
+        "company": "Acme Fictional",
+        "role": "Engineer, Widgets",
+        "link": "https://example.test/j/ksp",
+        "status": "prepared",
+        "submit_time": null,
+        "cv_version": "cv-sample-1"
+    });
+    if let Some(id) = id {
+        row["ksp_id"] = serde_json::Value::String(id.to_string());
+    }
+    format!("{row}\n")
+}
+
+#[test]
+fn apps_validate_accepts_ksp_id_and_rejects_a_malformed_one() {
+    let dir = tempfile::tempdir().expect("temp");
+    let path = dir.path().join("ledger.jsonl");
+    let ledger = path.to_string_lossy().into_owned();
+    fs::write(&path, ksp_line(Some("KSP-7"))).unwrap();
+    see(
+        &call(dir.path(), &["apps", "--ledger", &ledger, "validate"]),
+        true,
+        "ok: 1 rows",
+    );
+    fs::write(&path, ksp_line(None)).unwrap();
+    see(
+        &call(dir.path(), &["apps", "--ledger", &ledger, "validate"]),
+        true,
+        "ok: 1 rows",
+    );
+    for bad in ["ksp-7", "KSP-", "KSP-7a", "JIRA-1", ""] {
+        fs::write(&path, ksp_line(Some(bad))).unwrap();
+        let out = call(dir.path(), &["apps", "--ledger", &ledger, "validate"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{bad}: {stderr}");
+        assert!(
+            stderr.contains("ksp_id") && stderr.contains("^KSP-[0-9]+$"),
+            "{bad}: {stderr}"
+        );
+    }
+}

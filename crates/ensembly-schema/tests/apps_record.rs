@@ -31,6 +31,7 @@ fn row(status: Status, link: &str, time: Option<&str>, unknown: bool) -> LedgerR
         submit_time: time.map(str::to_string),
         submit_time_unknown: unknown.then_some(true),
         cv_version: "cv-sample-1".into(),
+        ksp_id: None,
     }
 }
 
