@@ -61,6 +61,8 @@ See [../ensembly-memory/README.md](../ensembly-memory/README.md) for the learnin
 | `ensembly export` / `backup` / `verify` / `restore` | Portable plain-text bundle — [docs/portable-bundle.md](../../docs/portable-bundle.md) |
 | `ensembly restore-dry-run --pack pack.bin --unlock …` | Verify a pack without touching the primary database |
 
+Design: [keeper.md](https://github.com/p10ns11y/arch-machine/blob/234a7959725f5cb9fca629ee6231808368704923/arch-design/keeper.md)
+
 Default database: `data/local/ensembly-ops.sqlite` (gitignored). Existing `peram-ops.sqlite` is opened in place. Override with `--db`.
 
 ## Library map
