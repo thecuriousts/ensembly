@@ -4,7 +4,6 @@
 //! reaches and treats any truthy `proof` as a proof. Parity holds on well-formed input,
 //! which is every frozen fixture. Each example asserts both halves: Python's answer via
 //! the vendored `check.py`, and Rust's parse error.
-mod common;
 use evalbench_core::check::{parse_pack, parse_posting};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};

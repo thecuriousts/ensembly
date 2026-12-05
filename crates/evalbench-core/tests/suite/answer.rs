@@ -1,6 +1,5 @@
 //! Frozen answer checker and the frozen prompt.
-mod common;
-use common::*;
+use crate::common::*;
 use evalbench_core::answer::{check_answer, parse_answer, AnswerError};
 use evalbench_core::runner::{render_prompt, PROMPT_ID, PROMPT_TEMPLATE};
 

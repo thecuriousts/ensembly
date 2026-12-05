@@ -558,7 +558,7 @@ pub fn read_line_at(log: &Path, offset: u64, len: u32) -> Result<String, LogInde
     String::from_utf8(line.to_vec()).map_err(|e| LogIndexError::Io(e.to_string()))
 }
 
-#[allow(dead_code)] // used in log_index tests and for slice 3 hash chain reads
+#[cfg(test)]
 pub fn load_events_indexed<P>(log: &Path) -> Result<Vec<EventEnvelope<P>>, LogIndexError>
 where
     P: Checked + Serialize + for<'de> Deserialize<'de> + Clone,

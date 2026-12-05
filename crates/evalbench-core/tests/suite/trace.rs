@@ -1,6 +1,5 @@
 //! Trace schema v1.
-mod common;
-use common::*;
+use crate::common::*;
 use evalbench_core::trace::{parse_traces, TraceErrorKind, TraceRow, TRACE_SCHEMA_VERSION};
 
 fn row() -> TraceRow {

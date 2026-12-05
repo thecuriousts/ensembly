@@ -1,5 +1,4 @@
 //! Test helpers. Tests may do I/O; the crate itself does not.
-#![allow(dead_code)]
 
 use evalbench_core::check::{parse_pack, parse_posting, Pack, Posting};
 use evalbench_core::taskset::{FixtureFile, TaskSet};

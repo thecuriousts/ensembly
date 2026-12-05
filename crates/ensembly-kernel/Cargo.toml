@@ -16,6 +16,10 @@ path = "src/main.rs"
 name = "peram"
 path = "src/bin/peram.rs"
 
+[package.metadata.cargo-machete]
+# Version pins only: aes for its zeroize feature, ml-kem for RUSTSEC-2026-0385 (same pins as keeper).
+ignored = ["aes", "ml-kem"]
+
 [features]
 default = []
 opportunity-finder = [
@@ -30,8 +34,14 @@ serde_json = "1"
 thiserror = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 rusqlite = { version = "0.32", features = ["bundled", "functions"] }
-aes-gcm = "0.10"
-sha2 = "0.10"
+aes = { version = "=0.8.4", features = ["zeroize"] }
+aes-gcm = { version = "=0.10.3", features = ["zeroize"] }
+sha2 = "=0.10.9"
+hkdf = "=0.12.4"
+ml-kem = { version = "=0.3.4", features = ["getrandom"] }
+scrypt = { version = "0.11", default-features = false }
+x-wing = { version = "=0.1.1", features = ["getrandom", "zeroize"] }
+zeroize = { version = "1", features = ["derive"] }
 rand = "0.8"
 hex = "0.4"
 clap = { version = "4", features = ["derive"] }
@@ -74,3 +84,6 @@ required-features = ["opportunity-finder"]
 [[test]]
 name = "decision_gate_adversarial"
 required-features = ["opportunity-finder"]
+
+[lints]
+workspace = true

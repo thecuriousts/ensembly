@@ -1,6 +1,5 @@
 //! Runner over a replay client: golden traces, no network.
-mod common;
-use common::*;
+use crate::common::*;
 use evalbench_core::runner::{
     run_set, trace_for, ClientError, ModelClient, ModelReply, ReplayClient, RunError,
 };

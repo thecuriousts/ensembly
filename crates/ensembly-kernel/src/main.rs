@@ -17,7 +17,8 @@ use ensembly_bundle::{
 };
 use ensembly_kernel::approvals::{list_pending, Snapshot};
 use ensembly_kernel::backup::{
-    create_backup_pack, read_backup_pack, restore_apply, restore_dry_run, write_backup_pack,
+    create_backup_pack, read_backup_pack, reseal_backup_pack, restore_apply, restore_dry_run,
+    write_backup_pack,
 };
 use ensembly_kernel::channel_pulse::{
     project_wait_snapshot, reconcile_channel_pulse, seed_live_channel_actions,
@@ -253,7 +254,13 @@ enum MissionsCmd {
     },
 }
 
-#[allow(clippy::large_enum_variant)]
+#[cfg_attr(
+    not(feature = "opportunity-finder"),
+    expect(
+        clippy::large_enum_variant,
+        reason = "clap subcommand enum, built once per run"
+    )
+)]
 #[derive(Subcommand)]
 enum Commands {
     /// Print kernel version + law banner
@@ -330,6 +337,11 @@ enum Commands {
         /// Required — destructive write to the ops sqlite
         #[arg(long)]
         i_understand: bool,
+    },
+    /// Sealed vault maintenance (reseal legacy packs to the hybrid seal)
+    Vault {
+        #[command(subcommand)]
+        sub: VaultCmd,
     },
     /// Unsealed T1 ops bundle export/import (ensembly-ops-bundle-v1 — not pulse)
     #[command(name = "ops-bundle")]
@@ -535,6 +547,17 @@ enum BundleCmd {
         parts_json: PathBuf,
         #[arg(long)]
         out: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum VaultCmd {
+    /// Rewrite a legacy sealed pack with the hybrid seal; keeps <pack>.legacy-v1.bak
+    Reseal {
+        #[arg(long)]
+        pack: PathBuf,
+        #[arg(long)]
+        unlock: Option<String>,
     },
 }
 
@@ -1344,6 +1367,9 @@ fn dispatch(ctx: &Ctx, cmd: Commands) -> Result<()> {
         Commands::DigitalFlow { sub } => cmd_digital_flow(&ctx.db_path, sub),
         Commands::SealedBackup { out, unlock } => cmd_backup(&ctx.db_path, &out, &unlock),
         Commands::RestoreDryRun { pack, unlock } => cmd_restore_dry_run(&pack, &unlock),
+        Commands::Vault {
+            sub: VaultCmd::Reseal { pack, unlock },
+        } => cmd_vault_reseal(&pack, &unlock),
         Commands::RestoreApply {
             pack,
             unlock,
@@ -1883,6 +1909,11 @@ fn cmd_restore_dry_run(pack: &PathBuf, unlock: &Option<String>) -> Result<()> {
     Ok(())
 }
 
+fn cmd_vault_reseal(pack: &PathBuf, unlock: &Option<String>) -> Result<()> {
+    let key = unlock_material(unlock)?;
+    print_json(&reseal_backup_pack(pack, &key)?)
+}
+
 fn cmd_restore_apply(
     db_path: &PathBuf,
     pack: &PathBuf,
@@ -2272,7 +2303,10 @@ fn cmd_portable_import(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct required input"
+)]
 fn cmd_portable_restore(
     _ctx: &Ctx,
     bundle: &Path,
