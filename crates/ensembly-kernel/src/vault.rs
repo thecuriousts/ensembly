@@ -91,8 +91,16 @@ pub fn key_fingerprint(unlock: &[u8]) -> String {
     hex::encode(hasher.finalize())[..16].to_string()
 }
 
-fn public_key_fingerprint(pk: &pqseal::PublicKey) -> String {
-    hex::encode(Sha256::digest(pk.as_bytes()))[..16].to_string()
+fn public_key_bytes(seed: &[u8; 32]) -> [u8; 1216] {
+    use x_wing::{Decapsulator, KeyExport};
+    let dk = x_wing::DecapsulationKey::from(*seed);
+    let mut pk = [0u8; 1216];
+    pk.copy_from_slice(&dk.encapsulation_key().to_bytes());
+    pk
+}
+
+fn public_key_fingerprint(seed: &[u8; 32]) -> String {
+    hex::encode(Sha256::digest(public_key_bytes(seed)))[..16].to_string()
 }
 
 fn crypto<E: std::fmt::Display>(e: E) -> VaultError {
@@ -112,7 +120,7 @@ fn scrypt_key(
     Ok(key)
 }
 
-fn wrap_seed(sk: &pqseal::SecretKey, unlock: &[u8]) -> Result<WrappedSeed, VaultError> {
+fn wrap_seed(seed: &[u8; 32], unlock: &[u8]) -> Result<WrappedSeed, VaultError> {
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];
     rand::rngs::OsRng.fill_bytes(&mut salt);
@@ -121,7 +129,7 @@ fn wrap_seed(sk: &pqseal::SecretKey, unlock: &[u8]) -> Result<WrappedSeed, Vault
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(crypto)?;
     key.zeroize();
     let payload = Payload {
-        msg: sk.as_bytes(),
+        msg: seed,
         aad: SEED_WRAP_AAD,
     };
     let ct = cipher
@@ -138,7 +146,10 @@ fn wrap_seed(sk: &pqseal::SecretKey, unlock: &[u8]) -> Result<WrappedSeed, Vault
     })
 }
 
-fn unwrap_seed(w: &WrappedSeed, unlock: &[u8]) -> Result<pqseal::SecretKey, VaultError> {
+fn unwrap_seed(
+    w: &WrappedSeed,
+    unlock: &[u8],
+) -> Result<(pqseal::SecretKey, [u8; 32]), VaultError> {
     if w.kdf != "scrypt" {
         return Err(VaultError::Malformed);
     }
@@ -158,9 +169,11 @@ fn unwrap_seed(w: &WrappedSeed, unlock: &[u8]) -> Result<pqseal::SecretKey, Vaul
     let mut seed = cipher
         .decrypt(Nonce::from_slice(&nonce), payload)
         .map_err(|_| VaultError::UnlockDenied)?;
-    let sk = pqseal::SecretKey::from_bytes(&seed).map_err(|_| VaultError::Malformed);
+    let bytes: Result<[u8; 32], _> = seed.as_slice().try_into();
     seed.zeroize();
-    sk
+    let seed = bytes.map_err(|_| VaultError::Malformed)?;
+    let sk = pqseal::SecretKey::from_bytes(&seed).map_err(|_| VaultError::Malformed)?;
+    Ok((sk, seed))
 }
 
 /// Seal plaintext with unlock material (hybrid pqseal envelope). Without correct unlock later, unseal fails.
@@ -168,15 +181,19 @@ pub fn seal(plaintext: &[u8], unlock: &[u8]) -> Result<SealedBlob, VaultError> {
     if unlock.is_empty() {
         return Err(VaultError::UnlockDenied);
     }
-    let (sk, pk) = pqseal::keygen();
-    let envelope = pqseal::seal(&pk, plaintext, ENVELOPE_AAD).map_err(crypto)?;
-    Ok(SealedBlob {
+    let mut seed = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut seed);
+    let sk = pqseal::SecretKey::from_bytes(&seed).map_err(crypto)?;
+    let envelope = pqseal::seal(&sk.public_key(), plaintext, ENVELOPE_AAD).map_err(crypto)?;
+    let blob = SealedBlob {
         suite: VAULT_SUITE.into(),
         nonce_hex: String::new(),
         ciphertext_hex: hex::encode(envelope),
-        key_fingerprint: public_key_fingerprint(&pk),
-        wrapped_seed: Some(wrap_seed(&sk, unlock)?),
-    })
+        key_fingerprint: public_key_fingerprint(&seed),
+        wrapped_seed: Some(wrap_seed(&seed, unlock)?),
+    };
+    seed.zeroize();
+    Ok(blob)
 }
 
 /// True when the blob predates the hybrid seal and should be resealed.
@@ -197,8 +214,8 @@ pub fn unseal(blob: &SealedBlob, unlock: &[u8]) -> Result<Vec<u8>, VaultError> {
     if pqseal::detect(&ct) != Some(pqseal::VERSION) {
         return Err(VaultError::Malformed);
     }
-    let sk = unwrap_seed(wrapped, unlock)?;
-    if public_key_fingerprint(&sk.public_key()) != blob.key_fingerprint {
+    let (sk, seed) = unwrap_seed(wrapped, unlock)?;
+    if public_key_fingerprint(&seed) != blob.key_fingerprint {
         return Err(VaultError::Malformed);
     }
     pqseal::open(&sk, &ct, ENVELOPE_AAD).map_err(|_| VaultError::UnlockDenied)
@@ -326,6 +343,18 @@ mod tests {
         seed_ct[0] ^= 1;
         w.ct_hex = hex::encode(seed_ct);
         assert!(unseal(&bad_seed, b"k").is_err());
+    }
+
+    #[test]
+    fn seed_round_trip_matches_secret_key_bytes() {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        let sk = pqseal::SecretKey::from_bytes(&seed).unwrap();
+        assert_eq!(sk.as_bytes(), &seed);
+        let blob = seal(b"secret", b"k").unwrap();
+        let wrapped = blob.wrapped_seed.as_ref().unwrap();
+        let (opened, opened_seed) = unwrap_seed(wrapped, b"k").unwrap();
+        assert_eq!(opened.as_bytes(), &opened_seed);
     }
 
     #[test]

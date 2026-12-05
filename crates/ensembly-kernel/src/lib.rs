@@ -23,7 +23,7 @@ pub mod life_state;
 pub mod memory_sink;
 pub mod msg_bus;
 pub mod paths;
-pub mod pqseal;
+mod pqseal;
 pub mod privacy;
 pub mod pulse_core;
 pub mod pulse_index;
