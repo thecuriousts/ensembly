@@ -21,6 +21,12 @@ pub enum BackupError {
     Json(#[from] serde_json::Error),
     #[error("restore dry-run failed: {0}")]
     DryRun(String),
+    #[error("a backup already exists at {0}; move it away or delete it, then retry")]
+    LegacyCopyExists(String),
+    #[error("a leftover file exists at {0}; move it away or delete it, then retry")]
+    TempExists(String),
+    #[error("{0} is a symlink; pass the real pack path")]
+    SymlinkPack(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +133,10 @@ pub fn reseal_backup_pack(
     unlock: &[u8],
 ) -> Result<ResealReport, BackupError> {
     let path = path.as_ref();
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(BackupError::SymlinkPack(path.display().to_string()));
+    }
     let raw = fs::read(path)?;
     let mut pack: BackupPack = serde_json::from_slice(&raw)?;
     if pack.format == BackupPack::FORMAT {
@@ -141,19 +151,16 @@ pub fn reseal_backup_pack(
     pack.open_ops(unlock)?;
     pack.sealed_ops = reseal(&pack.sealed_ops, unlock)?;
     pack.format = BackupPack::FORMAT.into();
-    let legacy_copy = path.with_file_name(format!(
-        "{}.legacy-v1.bak",
-        path.file_name()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default()
-    ));
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&legacy_copy)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, &raw).and_then(|()| f.sync_all()))?;
-    let tmp = path.with_extension("reseal.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(&pack)?)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let legacy_copy = path.with_file_name(format!("{name}.legacy-v1.bak"));
+    let tmp = path.with_file_name(format!("{name}.reseal.tmp"));
+    let perms = meta.permissions();
+    write_new(&legacy_copy, &raw, &perms).map_err(|e| exists_or_io(e, &legacy_copy, true))?;
+    let json = serde_json::to_string_pretty(&pack)?;
+    write_new(&tmp, json.as_bytes(), &perms).map_err(|e| exists_or_io(e, &tmp, false))?;
     fs::rename(&tmp, path)?;
     Ok(ResealReport {
         pack: path.display().to_string(),
@@ -161,6 +168,31 @@ pub fn reseal_backup_pack(
         legacy_copy: Some(legacy_copy.display().to_string()),
         suite: pack.sealed_ops.suite,
     })
+}
+
+fn exists_or_io(e: std::io::Error, path: &Path, legacy_copy: bool) -> BackupError {
+    if e.kind() != std::io::ErrorKind::AlreadyExists {
+        return e.into();
+    }
+    let shown = path.display().to_string();
+    if legacy_copy {
+        BackupError::LegacyCopyExists(shown)
+    } else {
+        BackupError::TempExists(shown)
+    }
+}
+
+/// Create `path` (never overwriting), restrict it first, then give it `perms`.
+fn write_new(path: &Path, data: &[u8], perms: &fs::Permissions) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(path)?;
+    f.set_permissions(perms.clone())?;
+    f.write_all(data)?;
+    f.sync_all()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,6 +309,96 @@ mod tests {
         )
         .unwrap();
         path
+    }
+
+    fn dir_entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn reseal_never_overwrites_existing_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = legacy_pack_in(dir.path());
+        let original = fs::read(&path).unwrap();
+        let bak = dir.path().join("legacy.pack.json.legacy-v1.bak");
+        fs::write(&bak, b"earlier backup, keep me").unwrap();
+        let before = dir_entries(dir.path());
+
+        let err = reseal_backup_pack(&path, b"legacy-fixture-unlock").unwrap_err();
+        assert!(matches!(err, BackupError::LegacyCopyExists(_)), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("a backup already exists at"), "{msg}");
+        assert!(
+            msg.contains("move it away or delete it, then retry"),
+            "{msg}"
+        );
+        assert_eq!(fs::read(&bak).unwrap(), b"earlier backup, keep me");
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(dir_entries(dir.path()), before);
+    }
+
+    #[test]
+    fn reseal_wrong_passphrase_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = legacy_pack_in(dir.path());
+        let original = fs::read(&path).unwrap();
+        let before = dir_entries(dir.path());
+
+        let err = reseal_backup_pack(&path, b"wrong").unwrap_err();
+        assert!(matches!(err, BackupError::Vault(VaultError::UnlockDenied)));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(dir_entries(dir.path()), before);
+    }
+
+    #[test]
+    fn reseal_refuses_leftover_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = legacy_pack_in(dir.path());
+        let tmp = dir.path().join("legacy.pack.json.reseal.tmp");
+        fs::write(&tmp, b"leftover").unwrap();
+        let err = reseal_backup_pack(&path, b"legacy-fixture-unlock").unwrap_err();
+        assert!(matches!(err, BackupError::TempExists(_)), "{err}");
+        assert_eq!(fs::read(&tmp).unwrap(), b"leftover");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reseal_refuses_symlinked_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = legacy_pack_in(dir.path());
+        let original = fs::read(&real).unwrap();
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let before = dir_entries(dir.path());
+
+        let err = reseal_backup_pack(&link, b"legacy-fixture-unlock").unwrap_err();
+        assert!(matches!(err, BackupError::SymlinkPack(_)), "{err}");
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), original);
+        assert_eq!(dir_entries(dir.path()), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reseal_keeps_original_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o600, 0o640] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = legacy_pack_in(dir.path());
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let report = reseal_backup_pack(&path, b"legacy-fixture-unlock").unwrap();
+            let mode_of = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode_of(&path), mode);
+            assert_eq!(mode_of(Path::new(&report.legacy_copy.unwrap())), mode);
+        }
     }
 
     #[test]

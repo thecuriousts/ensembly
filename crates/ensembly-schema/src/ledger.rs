@@ -169,13 +169,3 @@ pub fn check_row_submit_time(r: &LedgerRow) -> Result<(), String> {
         ))
     }
 }
-
-#[cfg(test)]
-#[derive(schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LedgerRowLine {
-    #[serde(flatten)]
-    _body: LedgerRow,
-    #[serde(rename = "v")]
-    _v: crate::version_one::VersionOne,
-}

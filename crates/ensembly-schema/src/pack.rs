@@ -19,13 +19,3 @@ pub struct PackRef {
 impl crate::wire::WireDecode for PackRef {}
 
 impl Checked for PackRef {}
-
-#[cfg(test)]
-#[derive(schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PackRefLine {
-    #[serde(flatten)]
-    _body: PackRef,
-    #[serde(rename = "v")]
-    _v: crate::version_one::VersionOne,
-}

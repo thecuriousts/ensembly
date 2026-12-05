@@ -60,7 +60,7 @@ See [../ensembly-memory/README.md](../ensembly-memory/README.md) for the learnin
 | `ensembly sealed-backup --out pack.bin --unlock …` | Sealed Tier-2 backup pack (or `ENSEMBLY_UNLOCK` / `PERAM_UNLOCK` env) |
 | `ensembly export` / `backup` / `verify` / `restore` | Portable plain-text bundle — [docs/portable-bundle.md](../../docs/portable-bundle.md) |
 | `ensembly restore-dry-run --pack pack.bin --unlock …` | Verify a pack without touching the primary database |
-| `ensembly vault reseal --pack pack.bin --unlock …` | Rewrite a legacy pack with the hybrid ML-KEM-768 + X25519 seal; keeps `pack.bin.legacy-v1.bak` |
+| `ensembly vault reseal --pack pack.bin --unlock …` | Rewrite a legacy pack with the hybrid ML-KEM-768 + X25519 seal; keeps `pack.bin.legacy-v1.bak`; confidentiality rests on the passphrase (scrypt, N=2^17) |
 
 Default database: `data/local/ensembly-ops.sqlite` (gitignored). Existing `peram-ops.sqlite` is opened in place. Override with `--db`.
 

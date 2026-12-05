@@ -12,15 +12,15 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::pqseal;
 
 /// Algorithm suite written by `seal`.
 pub const VAULT_SUITE: &str =
     "ML-KEM-768+X25519 (X-Wing) + HKDF-SHA256 + AES-256-GCM; seed wrap scrypt+AES-256-GCM (pqseal v1)";
-/// Suite string on blobs written before the hybrid seal. Read-only.
-pub const VAULT_SUITE_LEGACY: &str = "AES-256-GCM+SHA256-KDF; KEM-law=ML-KEM-768 (peram-vault)";
+#[cfg(test)]
+const VAULT_SUITE_LEGACY: &str = "AES-256-GCM+SHA256-KDF; KEM-law=ML-KEM-768 (peram-vault)";
 
 #[derive(Debug, Error)]
 pub enum VaultError {
@@ -59,19 +59,17 @@ pub struct WrappedSeed {
 
 const ENVELOPE_AAD: &[u8] = b"ensembly-vault-v2";
 const SEED_WRAP_AAD: &[u8] = b"ensembly-vault-seed-v2";
-const SCRYPT_LOG_N: u8 = 15;
+/// scrypt cost written for new seed wraps: N = 2^17, r = 8, p = 1 (128 MiB).
+const SCRYPT_LOG_N: u8 = 17;
 const SCRYPT_R: u32 = 8;
 const SCRYPT_P: u32 = 1;
+/// Largest cost accepted when reading a wrap, so a tampered blob cannot force a
+/// huge allocation. Raising what `seal` writes means raising these in step.
+const SCRYPT_MAX_LOG_N: u8 = 17;
+const SCRYPT_MAX_R: u32 = 8;
+const SCRYPT_MAX_P: u32 = 4;
 
-/// Write-side KDF prefix for legacy blobs. Read-only now.
-const VAULT_KDF_WRITE: &[u8] = b"peram-kernel-t2-v1:";
 const VAULT_KDF_READ: &[&[u8]] = &[b"peram-kernel-t2-v1:", b"ensembly-kernel-t2-v1:"];
-const VAULT_FP_WRITE: &[u8] = b"peram-kernel-fp-v1:";
-
-/// Legacy 32-byte content key (SHA-256 of unlock material). Read path only.
-pub fn derive_key(unlock: &[u8]) -> [u8; 32] {
-    derive_key_with(VAULT_KDF_WRITE, unlock)
-}
 
 fn derive_key_with(prefix: &[u8], unlock: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
@@ -81,14 +79,6 @@ fn derive_key_with(prefix: &[u8], unlock: &[u8]) -> [u8; 32] {
     let mut key = [0u8; 32];
     key.copy_from_slice(&out);
     key
-}
-
-/// Legacy fingerprint of unlock material.
-pub fn key_fingerprint(unlock: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(VAULT_FP_WRITE);
-    hasher.update(unlock);
-    hex::encode(hasher.finalize())[..16].to_string()
 }
 
 fn public_key_bytes(seed: &[u8; 32]) -> [u8; 1216] {
@@ -114,6 +104,9 @@ fn scrypt_key(
     r: u32,
     p: u32,
 ) -> Result<[u8; 32], VaultError> {
+    if log_n > SCRYPT_MAX_LOG_N || r > SCRYPT_MAX_R || p > SCRYPT_MAX_P {
+        return Err(VaultError::Malformed);
+    }
     let params = scrypt::Params::new(log_n, r, p, 32).map_err(crypto)?;
     let mut key = [0u8; 32];
     scrypt::scrypt(unlock, salt, &params, &mut key).map_err(crypto)?;
@@ -149,7 +142,7 @@ fn wrap_seed(seed: &[u8; 32], unlock: &[u8]) -> Result<WrappedSeed, VaultError> 
 fn unwrap_seed(
     w: &WrappedSeed,
     unlock: &[u8],
-) -> Result<(pqseal::SecretKey, [u8; 32]), VaultError> {
+) -> Result<(pqseal::SecretKey, Zeroizing<[u8; 32]>), VaultError> {
     if w.kdf != "scrypt" {
         return Err(VaultError::Malformed);
     }
@@ -166,13 +159,17 @@ fn unwrap_seed(
         msg: &ct,
         aad: SEED_WRAP_AAD,
     };
-    let mut seed = cipher
-        .decrypt(Nonce::from_slice(&nonce), payload)
-        .map_err(|_| VaultError::UnlockDenied)?;
-    let bytes: Result<[u8; 32], _> = seed.as_slice().try_into();
-    seed.zeroize();
-    let seed = bytes.map_err(|_| VaultError::Malformed)?;
-    let sk = pqseal::SecretKey::from_bytes(&seed).map_err(|_| VaultError::Malformed)?;
+    let plain = Zeroizing::new(
+        cipher
+            .decrypt(Nonce::from_slice(&nonce), payload)
+            .map_err(|_| VaultError::UnlockDenied)?,
+    );
+    let mut seed = Zeroizing::new([0u8; 32]);
+    if plain.len() != seed.len() {
+        return Err(VaultError::Malformed);
+    }
+    seed.copy_from_slice(&plain);
+    let sk = pqseal::SecretKey::from_bytes(&seed[..]).map_err(|_| VaultError::Malformed)?;
     Ok((sk, seed))
 }
 
@@ -181,19 +178,17 @@ pub fn seal(plaintext: &[u8], unlock: &[u8]) -> Result<SealedBlob, VaultError> {
     if unlock.is_empty() {
         return Err(VaultError::UnlockDenied);
     }
-    let mut seed = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut seed);
-    let sk = pqseal::SecretKey::from_bytes(&seed).map_err(crypto)?;
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng.fill_bytes(&mut seed[..]);
+    let sk = pqseal::SecretKey::from_bytes(&seed[..]).map_err(crypto)?;
     let envelope = pqseal::seal(&sk.public_key(), plaintext, ENVELOPE_AAD).map_err(crypto)?;
-    let blob = SealedBlob {
+    Ok(SealedBlob {
         suite: VAULT_SUITE.into(),
         nonce_hex: String::new(),
         ciphertext_hex: hex::encode(envelope),
         key_fingerprint: public_key_fingerprint(&seed),
         wrapped_seed: Some(wrap_seed(&seed, unlock)?),
-    };
-    seed.zeroize();
-    Ok(blob)
+    })
 }
 
 /// True when the blob predates the hybrid seal and should be resealed.
@@ -259,6 +254,13 @@ pub fn export_denied_for_class(class: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key_fingerprint(unlock: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(b"peram-kernel-fp-v1:");
+        hasher.update(unlock);
+        hex::encode(hasher.finalize())[..16].to_string()
+    }
 
     #[test]
     fn seal_unseal_roundtrip() {
@@ -354,7 +356,30 @@ mod tests {
         let blob = seal(b"secret", b"k").unwrap();
         let wrapped = blob.wrapped_seed.as_ref().unwrap();
         let (opened, opened_seed) = unwrap_seed(wrapped, b"k").unwrap();
-        assert_eq!(opened.as_bytes(), &opened_seed);
+        assert_eq!(opened.as_bytes(), &*opened_seed);
+    }
+
+    #[test]
+    fn new_wraps_use_pinned_scrypt_cost() {
+        let blob = seal(b"x", b"k").unwrap();
+        let w = blob.wrapped_seed.unwrap();
+        assert_eq!((w.kdf.as_str(), w.log_n, w.r, w.p), ("scrypt", 17, 8, 1));
+    }
+
+    #[test]
+    fn oversized_scrypt_params_refused_before_deriving() {
+        let blob = seal(b"x", b"k").unwrap();
+        for (log_n, r, p) in [(22u8, 8u32, 1u32), (40, 8, 1), (17, 9, 1), (17, 8, 5)] {
+            let mut bad = blob.clone();
+            let w = bad.wrapped_seed.as_mut().unwrap();
+            (w.log_n, w.r, w.p) = (log_n, r, p);
+            let started = std::time::Instant::now();
+            assert!(matches!(
+                unseal(&bad, b"k").unwrap_err(),
+                VaultError::Malformed
+            ));
+            assert!(started.elapsed() < std::time::Duration::from_millis(100));
+        }
     }
 
     #[test]

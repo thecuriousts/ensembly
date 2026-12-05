@@ -36,8 +36,13 @@ for l in "${PENDING[@]}"; do allow+=(-A "$l"); done
 cargo clippy --locked --workspace --all-targets -- -D warnings "${allow[@]}"
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings "${allow[@]}"
 
-if grep -rnE '(allow|expect)\((dead_code|unused)' --include='*.rs' crates; then
-  echo "error: dead_code and unused must be fixed, not allowed" >&2
+dir_args=(crates)
+if grep -rPzl '#!?\[(?:cfg_attr\([^\]]*?)?allow\(' "${dir_args[@]}"; then
+  echo "error: no #[allow]: fix or delete the code" >&2
+  exit 1
+fi
+if grep -rPzl '#!?\[(?:cfg_attr\([^\]]*?)?(?:expect|warn)\([^\]]*?\b(?:dead_code|unused)' "${dir_args[@]}"; then
+  echo "error: dead_code and unused must be fixed, not expected or downgraded" >&2
   exit 1
 fi
 

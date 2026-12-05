@@ -35,7 +35,7 @@ pub mod store;
 pub mod trigger;
 pub mod turn;
 pub mod uncertainty_dive;
-pub mod vault;
+mod vault;
 mod write_guard;
 pub mod writer;
 #[cfg(feature = "opportunity-finder")]
