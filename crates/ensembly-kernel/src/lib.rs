@@ -23,6 +23,7 @@ pub mod life_state;
 pub mod memory_sink;
 pub mod msg_bus;
 pub mod paths;
+#[allow(dead_code)]
 mod pqseal;
 pub mod privacy;
 pub mod pulse_core;

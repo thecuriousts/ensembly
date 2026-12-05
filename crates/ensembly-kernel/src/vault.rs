@@ -158,11 +158,9 @@ fn unwrap_seed(w: &WrappedSeed, unlock: &[u8]) -> Result<pqseal::SecretKey, Vaul
     let mut seed = cipher
         .decrypt(Nonce::from_slice(&nonce), payload)
         .map_err(|_| VaultError::UnlockDenied)?;
-    let bytes: Result<[u8; pqseal::SECRET_KEY_LEN], _> = seed.as_slice().try_into();
+    let sk = pqseal::SecretKey::from_bytes(&seed).map_err(|_| VaultError::Malformed);
     seed.zeroize();
-    bytes
-        .map(pqseal::SecretKey::from_bytes)
-        .map_err(|_| VaultError::Malformed)
+    sk
 }
 
 /// Seal plaintext with unlock material (hybrid pqseal envelope). Without correct unlock later, unseal fails.
