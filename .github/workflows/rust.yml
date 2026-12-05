@@ -31,12 +31,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: fmt
         run: cargo fmt --all --check
-      - name: no dead_code or unused suppressions
-        run: "! grep -rnE '(allow|expect)\\((dead_code|unused)' --include='*.rs' crates"
-      - name: unused dependencies (cargo-machete)
-        run: |
-          cargo install cargo-machete --version 0.10.1 --locked
-          cargo machete
       - name: pqseal matches pinned manifest
         run: sh scripts/pqseal-manifest.sh --check crates/ensembly-kernel/src crates/ensembly-kernel/pqseal.manifest
       - name: default core build (no features)
@@ -45,10 +39,10 @@ jobs:
           cargo check --locked -p ensembly-schema --lib
       - name: default CLI surface
         run: sh scripts/assert-default-cli-surface.sh target/debug/ensembly
-      - name: clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: clippy opportunity-finder
-        run: cargo clippy --locked --workspace --all-targets --features opportunity-finder -- -D warnings
+      - name: lints, dead code and unused deps
+        run: |
+          cargo install cargo-machete --version 0.10.1 --locked
+          bash scripts/check-lints.sh
       - name: test
         run: cargo test --locked --workspace
       - name: record log scale ratio gate (release)

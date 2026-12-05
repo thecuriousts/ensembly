@@ -317,7 +317,7 @@ mod tests {
         let mut bad = blob.clone();
         bad.ciphertext_hex = hex::encode(&ct);
         assert!(unseal(&bad, b"k").is_err());
-        let mut bad_seed = blob.clone();
+        let mut bad_seed = blob;
         let w = bad_seed.wrapped_seed.as_mut().unwrap();
         let mut seed_ct = hex::decode(&w.ct_hex).unwrap();
         seed_ct[0] ^= 1;

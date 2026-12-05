@@ -151,7 +151,7 @@ pub fn reseal_backup_pack(
         .write(true)
         .create_new(true)
         .open(&legacy_copy)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, &raw).and_then(|_| f.sync_all()))?;
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &raw).and_then(|()| f.sync_all()))?;
     let tmp = path.with_extension("reseal.tmp");
     fs::write(&tmp, serde_json::to_string_pretty(&pack)?)?;
     fs::rename(&tmp, path)?;

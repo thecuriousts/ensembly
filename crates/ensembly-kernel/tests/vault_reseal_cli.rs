@@ -8,7 +8,7 @@ fn ensembly(args: &[&str]) -> std::process::Output {
         .env_remove("ENSEMBLY_UNLOCK")
         .env_remove("PERAM_UNLOCK")
         .output()
-        .unwrap()
+        .expect("ensembly binary runs")
 }
 
 #[test]
