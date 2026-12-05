@@ -394,7 +394,6 @@ dependencies = [
  "serde_json",
  "serial_test",
  "tempfile",
- "thiserror",
  "unicode-normalization",
 ]
 
@@ -402,9 +401,7 @@ dependencies = [
 name = "ensembly-bundle"
 version = "0.3.0"
 dependencies = [
- "anyhow",
  "chrono",
- "ensembly-paths",
  "glob",
  "hex",
  "regex",
@@ -472,12 +469,10 @@ dependencies = [
  "anyhow",
  "chrono",
  "ensembly-schema",
- "hex",
  "libc",
  "regex",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "thiserror",
 ]

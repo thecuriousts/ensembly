@@ -38,3 +38,6 @@ path = "tests/record_scale.rs"
 name = "apps_record"
 path = "tests/apps_record.rs"
 required-features = ["opportunity-finder"]
+
+[lints]
+workspace = true

@@ -201,11 +201,11 @@ pub fn audit_exit_status(code: i32) -> Option<&'static [GateStatus]> {
 #[cfg(test)]
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 pub(crate) struct AuditLine {
     #[serde(flatten)]
-    body: Audit,
-    v: crate::version_one::VersionOne,
+    _body: Audit,
+    #[serde(rename = "v")]
+    _v: crate::version_one::VersionOne,
 }
 
 /// Lowercase host without scheme, `www.`, path, query, port, or trailing dot.

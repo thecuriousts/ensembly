@@ -11,7 +11,6 @@
 //! The broken variants are test-only and never ship.
 
 #[cfg(any(test, kani))]
-#[allow(dead_code)]
 mod broken {
     /// P1 broken: no clamp of `passed` to `total`, so (2, 1) gives 200.
     pub fn percent_floor_broken(passed: u32, total: u32) -> u8 {

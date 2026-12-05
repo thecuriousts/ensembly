@@ -16,6 +16,10 @@ path = "src/main.rs"
 name = "peram"
 path = "src/bin/peram.rs"
 
+[package.metadata.cargo-machete]
+# Version pins only: aes for its zeroize feature, ml-kem for RUSTSEC-2026-0385 (same pins as keeper).
+ignored = ["aes", "ml-kem"]
+
 [features]
 default = []
 opportunity-finder = [
@@ -80,3 +84,6 @@ required-features = ["opportunity-finder"]
 [[test]]
 name = "decision_gate_adversarial"
 required-features = ["opportunity-finder"]
+
+[lints]
+workspace = true

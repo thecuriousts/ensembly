@@ -31,6 +31,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: fmt
         run: cargo fmt --all --check
+      - name: no dead_code or unused suppressions
+        run: "! grep -rnE '(allow|expect)\\((dead_code|unused)' --include='*.rs' crates"
+      - name: unused dependencies (cargo-machete)
+        run: |
+          cargo install cargo-machete --version 0.10.1 --locked
+          cargo machete
       - name: pqseal matches pinned manifest
         run: sh scripts/pqseal-manifest.sh --check crates/ensembly-kernel/src crates/ensembly-kernel/pqseal.manifest
       - name: default core build (no features)

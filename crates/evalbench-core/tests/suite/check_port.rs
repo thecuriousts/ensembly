@@ -1,6 +1,5 @@
 //! Ported evalbench-python check cases (tests/test_evalbench.py) plus parity traps.
-mod common;
-use common::*;
+use crate::common::*;
 use evalbench_core::answer::check_answer;
 use evalbench_core::check::{evidenced, gaps, gaps_from_flags, parse_pack, Pack};
 

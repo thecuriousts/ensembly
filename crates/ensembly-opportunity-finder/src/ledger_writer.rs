@@ -6,7 +6,7 @@
 //! ```
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ensembly_schema::{
     check_seal, grew_without_rewrite, link_key, lock, map_ledger_status, read_bytes, seal_path,
@@ -37,8 +37,8 @@ pub struct LedgerWriter {
 }
 
 impl LedgerWriter {
-    #[cfg_attr(not(feature = "kernel-bridge"), allow(dead_code))]
-    pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self, LedgerWriterError> {
+    #[cfg(feature = "kernel-bridge")]
+    pub(crate) fn open(path: impl AsRef<std::path::Path>) -> Result<Self, LedgerWriterError> {
         Ok(Self {
             path: path.as_ref().to_path_buf(),
         })
@@ -105,7 +105,7 @@ impl LedgerWriter {
 #[cfg(feature = "kernel-bridge")]
 #[doc(hidden)]
 pub fn open_kernel_ledger_writer(
-    path: impl AsRef<Path>,
+    path: impl AsRef<std::path::Path>,
 ) -> Result<LedgerWriter, LedgerWriterError> {
     LedgerWriter::open(path)
 }

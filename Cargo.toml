@@ -20,6 +20,11 @@ license = "MIT"
 version = "0.3.0"
 rust-version = "1.90"
 
+[workspace.lints.rust]
+unused = { level = "deny", priority = -1 }
+dead_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
 [profile.dev.package.scrypt]
 opt-level = 3
 
