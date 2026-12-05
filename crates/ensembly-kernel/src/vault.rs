@@ -1,19 +1,26 @@
-//! T2 vault bridge — AES-256-GCM sealed blobs.
+//! T2 vault bridge — hybrid post-quantum sealed blobs.
 //!
 //! Law (peram-vault): high-sens SoT is ciphertext; ML-KEM-768 for KEM wrapping
-//! of content keys in full vault product. This crate provides the **application
-//! seal/unseal** used by kernel backup packs and a deny-without-key gate.
-//! Full ML-KEM ceremony lives in peram-vault; we do not re-home crypto.
+//! of content keys. Writes use the pqseal v1 envelope: X-Wing (ML-KEM-768 +
+//! X25519), HKDF-SHA256, AES-256-GCM. The X-Wing seed is wrapped under
+//! scrypt(unlock) + AES-256-GCM inside the blob, so a pack stays self-contained.
+//! Reads also accept legacy SHA-256 KDF + AES-256-GCM blobs; `reseal` upgrades them.
 
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use zeroize::Zeroize;
 
-/// Algorithm suite advertised in sealed packs (matches peram-vault direction).
-pub const VAULT_SUITE: &str = "AES-256-GCM+SHA256-KDF; KEM-law=ML-KEM-768 (peram-vault)";
+use crate::pqseal;
+
+/// Algorithm suite written by `seal`.
+pub const VAULT_SUITE: &str =
+    "ML-KEM-768+X25519 (X-Wing) + HKDF-SHA256 + AES-256-GCM; seed wrap scrypt+AES-256-GCM (pqseal v1)";
+/// Suite string on blobs written before the hybrid seal. Read-only.
+pub const VAULT_SUITE_LEGACY: &str = "AES-256-GCM+SHA256-KDF; KEM-law=ML-KEM-768 (peram-vault)";
 
 #[derive(Debug, Error)]
 pub enum VaultError {
@@ -28,19 +35,40 @@ pub enum VaultError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SealedBlob {
     pub suite: String,
+    /// Legacy blobs only; empty for pqseal envelopes (nonce is derived).
     pub nonce_hex: String,
+    /// Legacy AES-GCM ciphertext, or the pqseal envelope.
     pub ciphertext_hex: String,
-    /// SHA-256 of unlock material fingerprint (not the key) for operators.
+    /// Legacy: SHA-256 of unlock material. Hybrid: SHA-256 of the X-Wing public key.
     pub key_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_seed: Option<WrappedSeed>,
 }
 
-/// Write-side KDF prefix. Kept on the legacy string so existing sealed
-/// backups stay valid. Do not change without a versioned re-seal path.
+/// X-Wing seed sealed under scrypt(unlock) + AES-256-GCM.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WrappedSeed {
+    pub kdf: String,
+    pub log_n: u8,
+    pub r: u32,
+    pub p: u32,
+    pub salt_hex: String,
+    pub nonce_hex: String,
+    pub ct_hex: String,
+}
+
+const ENVELOPE_AAD: &[u8] = b"ensembly-vault-v2";
+const SEED_WRAP_AAD: &[u8] = b"ensembly-vault-seed-v2";
+const SCRYPT_LOG_N: u8 = 15;
+const SCRYPT_R: u32 = 8;
+const SCRYPT_P: u32 = 1;
+
+/// Write-side KDF prefix for legacy blobs. Read-only now.
 const VAULT_KDF_WRITE: &[u8] = b"peram-kernel-t2-v1:";
 const VAULT_KDF_READ: &[&[u8]] = &[b"peram-kernel-t2-v1:", b"ensembly-kernel-t2-v1:"];
 const VAULT_FP_WRITE: &[u8] = b"peram-kernel-fp-v1:";
 
-/// Derive a 32-byte content key from unlock material (passphrase / keyring secret).
+/// Legacy 32-byte content key (SHA-256 of unlock material). Read path only.
 pub fn derive_key(unlock: &[u8]) -> [u8; 32] {
     derive_key_with(VAULT_KDF_WRITE, unlock)
 }
@@ -55,6 +83,7 @@ fn derive_key_with(prefix: &[u8], unlock: &[u8]) -> [u8; 32] {
     key
 }
 
+/// Legacy fingerprint of unlock material.
 pub fn key_fingerprint(unlock: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(VAULT_FP_WRITE);
@@ -62,50 +91,144 @@ pub fn key_fingerprint(unlock: &[u8]) -> String {
     hex::encode(hasher.finalize())[..16].to_string()
 }
 
-/// Seal plaintext with unlock material. Without correct unlock later, unseal fails.
+fn public_key_fingerprint(pk: &pqseal::PublicKey) -> String {
+    hex::encode(Sha256::digest(pk.as_bytes()))[..16].to_string()
+}
+
+fn crypto<E: std::fmt::Display>(e: E) -> VaultError {
+    VaultError::Crypto(e.to_string())
+}
+
+fn scrypt_key(
+    unlock: &[u8],
+    salt: &[u8],
+    log_n: u8,
+    r: u32,
+    p: u32,
+) -> Result<[u8; 32], VaultError> {
+    let params = scrypt::Params::new(log_n, r, p, 32).map_err(crypto)?;
+    let mut key = [0u8; 32];
+    scrypt::scrypt(unlock, salt, &params, &mut key).map_err(crypto)?;
+    Ok(key)
+}
+
+fn wrap_seed(sk: &pqseal::SecretKey, unlock: &[u8]) -> Result<WrappedSeed, VaultError> {
+    let mut salt = [0u8; 16];
+    let mut nonce = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut salt);
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    let mut key = scrypt_key(unlock, &salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(crypto)?;
+    key.zeroize();
+    let payload = Payload {
+        msg: sk.as_bytes(),
+        aad: SEED_WRAP_AAD,
+    };
+    let ct = cipher
+        .encrypt(Nonce::from_slice(&nonce), payload)
+        .map_err(crypto)?;
+    Ok(WrappedSeed {
+        kdf: "scrypt".into(),
+        log_n: SCRYPT_LOG_N,
+        r: SCRYPT_R,
+        p: SCRYPT_P,
+        salt_hex: hex::encode(salt),
+        nonce_hex: hex::encode(nonce),
+        ct_hex: hex::encode(ct),
+    })
+}
+
+fn unwrap_seed(w: &WrappedSeed, unlock: &[u8]) -> Result<pqseal::SecretKey, VaultError> {
+    if w.kdf != "scrypt" {
+        return Err(VaultError::Malformed);
+    }
+    let salt = hex::decode(&w.salt_hex).map_err(|_| VaultError::Malformed)?;
+    let nonce = hex::decode(&w.nonce_hex).map_err(|_| VaultError::Malformed)?;
+    let ct = hex::decode(&w.ct_hex).map_err(|_| VaultError::Malformed)?;
+    if nonce.len() != 12 {
+        return Err(VaultError::Malformed);
+    }
+    let mut key = scrypt_key(unlock, &salt, w.log_n, w.r, w.p)?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(crypto)?;
+    key.zeroize();
+    let payload = Payload {
+        msg: &ct,
+        aad: SEED_WRAP_AAD,
+    };
+    let mut seed = cipher
+        .decrypt(Nonce::from_slice(&nonce), payload)
+        .map_err(|_| VaultError::UnlockDenied)?;
+    let bytes: Result<[u8; pqseal::SECRET_KEY_LEN], _> = seed.as_slice().try_into();
+    seed.zeroize();
+    bytes
+        .map(pqseal::SecretKey::from_bytes)
+        .map_err(|_| VaultError::Malformed)
+}
+
+/// Seal plaintext with unlock material (hybrid pqseal envelope). Without correct unlock later, unseal fails.
 pub fn seal(plaintext: &[u8], unlock: &[u8]) -> Result<SealedBlob, VaultError> {
     if unlock.is_empty() {
         return Err(VaultError::UnlockDenied);
     }
-    let key = derive_key(unlock);
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| VaultError::Crypto(e.to_string()))?;
-    let mut nonce_bytes = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
-    let ct = cipher
-        .encrypt(nonce, plaintext)
-        .map_err(|e| VaultError::Crypto(e.to_string()))?;
+    let (sk, pk) = pqseal::keygen();
+    let envelope = pqseal::seal(&pk, plaintext, ENVELOPE_AAD).map_err(crypto)?;
     Ok(SealedBlob {
         suite: VAULT_SUITE.into(),
-        nonce_hex: hex::encode(nonce_bytes),
-        ciphertext_hex: hex::encode(ct),
-        key_fingerprint: key_fingerprint(unlock),
+        nonce_hex: String::new(),
+        ciphertext_hex: hex::encode(envelope),
+        key_fingerprint: public_key_fingerprint(&pk),
+        wrapped_seed: Some(wrap_seed(&sk, unlock)?),
     })
 }
 
-/// Unseal. Wrong or empty key → UnlockDenied (stolen disk without key stays sealed).
-/// Dual-read: try write-side prefix first, then the ensembly-named prefix.
+/// True when the blob predates the hybrid seal and should be resealed.
+pub fn is_legacy(blob: &SealedBlob) -> bool {
+    blob.wrapped_seed.is_none()
+}
+
+/// Unseal either format. Wrong or empty key → UnlockDenied (stolen disk without key stays sealed).
 pub fn unseal(blob: &SealedBlob, unlock: &[u8]) -> Result<Vec<u8>, VaultError> {
     if unlock.is_empty() {
         return Err(VaultError::UnlockDenied);
     }
-    let nonce_bytes = hex::decode(&blob.nonce_hex).map_err(|_| VaultError::Malformed)?;
     let ct = hex::decode(&blob.ciphertext_hex).map_err(|_| VaultError::Malformed)?;
+    match &blob.wrapped_seed {
+        Some(wrapped) => {
+            if pqseal::detect(&ct) != Some(pqseal::VERSION) {
+                return Err(VaultError::Malformed);
+            }
+            let sk = unwrap_seed(wrapped, unlock)?;
+            pqseal::open(&sk, &ct, ENVELOPE_AAD).map_err(|_| VaultError::UnlockDenied)
+        }
+        None => unseal_legacy(blob, &ct, unlock),
+    }
+}
+
+/// Dual-read legacy: try write-side prefix first, then the ensembly-named prefix.
+fn unseal_legacy(blob: &SealedBlob, ct: &[u8], unlock: &[u8]) -> Result<Vec<u8>, VaultError> {
+    let nonce_bytes = hex::decode(&blob.nonce_hex).map_err(|_| VaultError::Malformed)?;
     if nonce_bytes.len() != 12 {
         return Err(VaultError::Malformed);
     }
     let nonce = Nonce::from_slice(&nonce_bytes);
-    let mut last_crypto: Option<VaultError> = None;
     for prefix in VAULT_KDF_READ {
         let key = derive_key_with(prefix, unlock);
-        let cipher =
-            Aes256Gcm::new_from_slice(&key).map_err(|e| VaultError::Crypto(e.to_string()))?;
-        match cipher.decrypt(nonce, ct.as_ref()) {
-            Ok(pt) => return Ok(pt),
-            Err(_) => last_crypto = Some(VaultError::UnlockDenied),
+        let cipher = Aes256Gcm::new_from_slice(&key).map_err(crypto)?;
+        if let Ok(pt) = cipher.decrypt(nonce, ct) {
+            return Ok(pt);
         }
     }
-    Err(last_crypto.unwrap_or(VaultError::UnlockDenied))
+    Err(VaultError::UnlockDenied)
+}
+
+/// Open any blob and write it again as a hybrid blob. The result is verified before return.
+pub fn reseal(blob: &SealedBlob, unlock: &[u8]) -> Result<SealedBlob, VaultError> {
+    let plain = unseal(blob, unlock)?;
+    let fresh = seal(&plain, unlock)?;
+    if unseal(&fresh, unlock)? != plain {
+        return Err(VaultError::Crypto("reseal verification failed".into()));
+    }
+    Ok(fresh)
 }
 
 /// Export-deny classifier for finance/medical/identity class (share IR).
@@ -161,10 +284,11 @@ mod tests {
         let nonce = Nonce::from_slice(&nonce_bytes);
         let ct = cipher.encrypt(nonce, plaintext).unwrap();
         SealedBlob {
-            suite: VAULT_SUITE.into(),
+            suite: VAULT_SUITE_LEGACY.into(),
             nonce_hex: hex::encode(nonce_bytes),
             ciphertext_hex: hex::encode(ct),
             key_fingerprint: key_fingerprint(unlock),
+            wrapped_seed: None,
         }
     }
 
@@ -172,5 +296,68 @@ mod tests {
     fn unseal_accepts_ensembly_named_kdf_prefix() {
         let blob = seal_with_prefix(b"ensembly-kernel-t2-v1:", b"alt-seal", b"k");
         assert_eq!(unseal(&blob, b"k").unwrap(), b"alt-seal");
+    }
+
+    fn legacy_fixture() -> SealedBlob {
+        serde_json::from_str(include_str!("../tests/fixtures/vault/legacy-blob-v1.json")).unwrap()
+    }
+
+    #[test]
+    fn seal_writes_hybrid_envelope() {
+        let blob = seal(b"x", b"k").unwrap();
+        assert_eq!(blob.suite, VAULT_SUITE);
+        assert!(!is_legacy(&blob));
+        let ct = hex::decode(&blob.ciphertext_hex).unwrap();
+        assert_eq!(pqseal::detect(&ct), Some(pqseal::VERSION));
+    }
+
+    #[test]
+    fn tampered_hybrid_blob_fails() {
+        let blob = seal(b"secret", b"k").unwrap();
+        let mut ct = hex::decode(&blob.ciphertext_hex).unwrap();
+        let last = ct.len() - 1;
+        ct[last] ^= 1;
+        let mut bad = blob.clone();
+        bad.ciphertext_hex = hex::encode(&ct);
+        assert!(unseal(&bad, b"k").is_err());
+        let mut bad_seed = blob.clone();
+        let w = bad_seed.wrapped_seed.as_mut().unwrap();
+        let mut seed_ct = hex::decode(&w.ct_hex).unwrap();
+        seed_ct[0] ^= 1;
+        w.ct_hex = hex::encode(seed_ct);
+        assert!(unseal(&bad_seed, b"k").is_err());
+    }
+
+    #[test]
+    fn hybrid_blob_never_opens_on_legacy_path() {
+        let mut blob = seal(b"secret", b"k").unwrap();
+        blob.wrapped_seed = None;
+        assert!(unseal(&blob, b"k").is_err());
+    }
+
+    #[test]
+    fn legacy_fixture_opens() {
+        let blob = legacy_fixture();
+        assert!(is_legacy(&blob));
+        assert_eq!(
+            unseal(&blob, b"legacy-fixture-unlock").unwrap(),
+            b"legacy vault fixture v1"
+        );
+        assert!(matches!(
+            unseal(&blob, b"wrong").unwrap_err(),
+            VaultError::UnlockDenied
+        ));
+    }
+
+    #[test]
+    fn reseal_legacy_to_hybrid_then_opens() {
+        let fresh = reseal(&legacy_fixture(), b"legacy-fixture-unlock").unwrap();
+        assert!(!is_legacy(&fresh));
+        assert_eq!(fresh.suite, VAULT_SUITE);
+        assert_eq!(
+            unseal(&fresh, b"legacy-fixture-unlock").unwrap(),
+            b"legacy vault fixture v1"
+        );
+        assert!(reseal(&legacy_fixture(), b"wrong").is_err());
     }
 }

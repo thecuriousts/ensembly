@@ -7,7 +7,7 @@ use std::path::Path;
 use thiserror::Error;
 
 use crate::store::{OpsBundle, OpsStore, StoreError};
-use crate::vault::{seal, unseal, SealedBlob, VaultError};
+use crate::vault::{is_legacy, reseal, seal, unseal, SealedBlob, VaultError};
 
 #[derive(Debug, Error)]
 pub enum BackupError {
@@ -27,7 +27,7 @@ pub enum BackupError {
 pub struct BackupPack {
     pub format: String,
     pub created_at: DateTime<Utc>,
-    /// Sealed ops bundle (AES-GCM). Without unlock key, unreadable.
+    /// Sealed ops bundle (hybrid pqseal; legacy AES-GCM still reads). Without unlock key, unreadable.
     pub sealed_ops: SealedBlob,
     pub note: String,
 }
@@ -107,6 +107,55 @@ pub fn restore_apply(
     let bundle: OpsBundle = serde_json::from_slice(&plain)?;
     store.import_bundle(&bundle)?;
     Ok(())
+}
+
+/// Rewrite a legacy pack as a hybrid pack. The original bytes are kept at
+/// `<pack>.legacy-v1.bak` (never overwritten) before the pack is replaced.
+pub fn reseal_backup_pack(
+    path: impl AsRef<Path>,
+    unlock: &[u8],
+) -> Result<ResealReport, BackupError> {
+    let path = path.as_ref();
+    let raw = fs::read(path)?;
+    let mut pack: BackupPack = serde_json::from_slice(&raw)?;
+    if !is_legacy(&pack.sealed_ops) {
+        unseal(&pack.sealed_ops, unlock)?;
+        return Ok(ResealReport {
+            pack: path.display().to_string(),
+            resealed: false,
+            legacy_copy: None,
+            suite: pack.sealed_ops.suite,
+        });
+    }
+    pack.sealed_ops = reseal(&pack.sealed_ops, unlock)?;
+    let legacy_copy = path.with_file_name(format!(
+        "{}.legacy-v1.bak",
+        path.file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default()
+    ));
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&legacy_copy)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &raw).and_then(|_| f.sync_all()))?;
+    let tmp = path.with_extension("reseal.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(&pack)?)?;
+    fs::rename(&tmp, path)?;
+    Ok(ResealReport {
+        pack: path.display().to_string(),
+        resealed: true,
+        legacy_copy: Some(legacy_copy.display().to_string()),
+        suite: pack.sealed_ops.suite,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResealReport {
+    pub pack: String,
+    pub resealed: bool,
+    pub legacy_copy: Option<String>,
+    pub suite: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,5 +254,44 @@ mod tests {
         let pack = create_backup_pack(&store, b"k").unwrap();
         let r = restore_dry_run(&pack, b"k").unwrap();
         assert_eq!(r.open_pending, 0);
+    }
+
+    fn legacy_pack_in(dir: &Path) -> std::path::PathBuf {
+        let path = dir.join("legacy.pack.json");
+        fs::write(
+            &path,
+            include_str!("../tests/fixtures/vault/legacy-pack-v1.json"),
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn legacy_pack_fixture_restores() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = read_backup_pack(legacy_pack_in(dir.path())).unwrap();
+        assert!(is_legacy(&pack.sealed_ops));
+        assert!(restore_dry_run(&pack, b"legacy-fixture-unlock").unwrap().ok);
+    }
+
+    #[test]
+    fn reseal_legacy_pack_keeps_copy_and_restores() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = legacy_pack_in(dir.path());
+        let original = fs::read(&path).unwrap();
+        assert!(reseal_backup_pack(&path, b"wrong").is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        let report = reseal_backup_pack(&path, b"legacy-fixture-unlock").unwrap();
+        assert!(report.resealed);
+        let copy = report.legacy_copy.unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), original);
+        let pack = read_backup_pack(&path).unwrap();
+        assert_eq!(pack.sealed_ops.suite, crate::vault::VAULT_SUITE);
+        assert!(restore_dry_run(&pack, b"legacy-fixture-unlock").unwrap().ok);
+
+        let again = reseal_backup_pack(&path, b"legacy-fixture-unlock").unwrap();
+        assert!(!again.resealed);
+        assert!(again.legacy_copy.is_none());
     }
 }
