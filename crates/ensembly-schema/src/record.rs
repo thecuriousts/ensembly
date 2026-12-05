@@ -291,7 +291,10 @@ impl<P> EventEnvelope<P> {
         self.v2_optional.supersedes_ids()
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a distinct required input"
+    )]
     pub fn with_payload(
         id: EventId,
         aggregate: AggregateId,

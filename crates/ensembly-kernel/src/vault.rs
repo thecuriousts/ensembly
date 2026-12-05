@@ -198,6 +198,9 @@ pub fn unseal(blob: &SealedBlob, unlock: &[u8]) -> Result<Vec<u8>, VaultError> {
         return Err(VaultError::Malformed);
     }
     let sk = unwrap_seed(wrapped, unlock)?;
+    if public_key_fingerprint(&sk.public_key()) != blob.key_fingerprint {
+        return Err(VaultError::Malformed);
+    }
     pqseal::open(&sk, &ct, ENVELOPE_AAD).map_err(|_| VaultError::UnlockDenied)
 }
 
@@ -323,6 +326,16 @@ mod tests {
         seed_ct[0] ^= 1;
         w.ct_hex = hex::encode(seed_ct);
         assert!(unseal(&bad_seed, b"k").is_err());
+    }
+
+    #[test]
+    fn fingerprint_mismatch_refused() {
+        let mut blob = seal(b"secret", b"k").unwrap();
+        blob.key_fingerprint = "0000000000000000".into();
+        assert!(matches!(
+            unseal(&blob, b"k").unwrap_err(),
+            VaultError::Malformed
+        ));
     }
 
     #[test]

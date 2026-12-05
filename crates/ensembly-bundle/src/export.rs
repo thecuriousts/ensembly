@@ -117,7 +117,10 @@ fn jsonl_rows_if_needed(name: &str, content: &[u8]) -> Option<u64> {
     Some(s.lines().filter(|l| !l.trim().is_empty()).count() as u64)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct required input"
+)]
 fn copy_or_hash_file(
     bundle_root: &Path,
     src: &Path,

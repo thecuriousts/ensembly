@@ -355,7 +355,6 @@ pub fn coherence_report(doc: &CrdtDocument) -> CoherenceReport {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn goal(description: &str, priority: f32, goal_type: &str, skill_name: Option<String>) -> Goal {
     Goal {
         id: String::new(),

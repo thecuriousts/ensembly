@@ -254,7 +254,13 @@ enum MissionsCmd {
     },
 }
 
-#[allow(clippy::large_enum_variant)]
+#[cfg_attr(
+    not(feature = "opportunity-finder"),
+    expect(
+        clippy::large_enum_variant,
+        reason = "clap subcommand enum, built once per run"
+    )
+)]
 #[derive(Subcommand)]
 enum Commands {
     /// Print kernel version + law banner
@@ -2297,7 +2303,10 @@ fn cmd_portable_import(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct required input"
+)]
 fn cmd_portable_restore(
     _ctx: &Ctx,
     bundle: &Path,

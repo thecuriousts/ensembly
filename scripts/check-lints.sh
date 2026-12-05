@@ -13,8 +13,8 @@ PENDING=(
   clippy::cast_lossless clippy::uninlined_format_args clippy::match_same_arms
   clippy::too_many_lines missing_debug_implementations clippy::unreadable_literal
   clippy::ref_option clippy::cast_possible_wrap clippy::missing_panics_doc
-  clippy::unnecessary_wraps clippy::assigning_clones clippy::allow_attributes
-  clippy::allow_attributes_without_reason clippy::cast_sign_loss
+  clippy::unnecessary_wraps clippy::assigning_clones
+  clippy::cast_sign_loss
   clippy::missing_assert_message clippy::string_add clippy::default_trait_access
   elided_lifetimes_in_paths clippy::single_match_else clippy::single_char_pattern
   clippy::unnested_or_patterns clippy::manual_let_else clippy::bool_to_int_with_if
@@ -41,4 +41,4 @@ if grep -rnE '(allow|expect)\((dead_code|unused)' --include='*.rs' crates; then
   exit 1
 fi
 
-cargo machete
+cargo machete --with-metadata
