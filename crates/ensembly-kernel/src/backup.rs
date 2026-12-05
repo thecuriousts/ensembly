@@ -33,7 +33,18 @@ pub struct BackupPack {
 }
 
 impl BackupPack {
-    pub const FORMAT: &'static str = "peram-backup-pack-v1";
+    /// Written by `create_backup_pack`; `sealed_ops` must be a pqseal envelope.
+    pub const FORMAT: &'static str = "ensembly-backup-pack-v2";
+    /// Read-only; `vault reseal` upgrades it.
+    pub const FORMAT_LEGACY: &'static str = "peram-backup-pack-v1";
+
+    fn open_ops(&self, unlock: &[u8]) -> Result<Vec<u8>, BackupError> {
+        match self.format.as_str() {
+            Self::FORMAT if is_legacy(&self.sealed_ops) => Err(VaultError::Malformed.into()),
+            Self::FORMAT | Self::FORMAT_LEGACY => Ok(unseal(&self.sealed_ops, unlock)?),
+            other => Err(BackupError::DryRun(format!("unknown pack format {other}"))),
+        }
+    }
 }
 
 /// Create encrypted backup pack from open ops store.
@@ -68,7 +79,7 @@ pub fn restore_dry_run(
     pack: &BackupPack,
     unlock: &[u8],
 ) -> Result<RestoreDryRunReport, BackupError> {
-    let plain = unseal(&pack.sealed_ops, unlock)?;
+    let plain = pack.open_ops(unlock)?;
     let bundle: OpsBundle = serde_json::from_slice(&plain)
         .map_err(|e| BackupError::DryRun(format!("bundle parse: {e}")))?;
     if !crate::store::is_known_ops_bundle_format(&bundle.format) {
@@ -103,7 +114,7 @@ pub fn restore_apply(
     pack: &BackupPack,
     unlock: &[u8],
 ) -> Result<(), BackupError> {
-    let plain = unseal(&pack.sealed_ops, unlock)?;
+    let plain = pack.open_ops(unlock)?;
     let bundle: OpsBundle = serde_json::from_slice(&plain)?;
     store.import_bundle(&bundle)?;
     Ok(())
@@ -118,8 +129,8 @@ pub fn reseal_backup_pack(
     let path = path.as_ref();
     let raw = fs::read(path)?;
     let mut pack: BackupPack = serde_json::from_slice(&raw)?;
-    if !is_legacy(&pack.sealed_ops) {
-        unseal(&pack.sealed_ops, unlock)?;
+    if pack.format == BackupPack::FORMAT {
+        pack.open_ops(unlock)?;
         return Ok(ResealReport {
             pack: path.display().to_string(),
             resealed: false,
@@ -127,7 +138,9 @@ pub fn reseal_backup_pack(
             suite: pack.sealed_ops.suite,
         });
     }
+    pack.open_ops(unlock)?;
     pack.sealed_ops = reseal(&pack.sealed_ops, unlock)?;
+    pack.format = BackupPack::FORMAT.into();
     let legacy_copy = path.with_file_name(format!(
         "{}.legacy-v1.bak",
         path.file_name()
@@ -287,11 +300,23 @@ mod tests {
         let copy = report.legacy_copy.unwrap();
         assert_eq!(fs::read(&copy).unwrap(), original);
         let pack = read_backup_pack(&path).unwrap();
+        assert_eq!(pack.format, BackupPack::FORMAT);
         assert_eq!(pack.sealed_ops.suite, crate::vault::VAULT_SUITE);
         assert!(restore_dry_run(&pack, b"legacy-fixture-unlock").unwrap().ok);
 
         let again = reseal_backup_pack(&path, b"legacy-fixture-unlock").unwrap();
         assert!(!again.resealed);
         assert!(again.legacy_copy.is_none());
+    }
+
+    #[test]
+    fn new_format_pack_refuses_legacy_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pack = read_backup_pack(legacy_pack_in(dir.path())).unwrap();
+        pack.format = BackupPack::FORMAT.into();
+        assert!(matches!(
+            restore_dry_run(&pack, b"legacy-fixture-unlock").unwrap_err(),
+            BackupError::Vault(VaultError::Malformed)
+        ));
     }
 }

@@ -34,7 +34,7 @@ aes = { version = "=0.8.4", features = ["zeroize"] }
 aes-gcm = { version = "=0.10.3", features = ["zeroize"] }
 sha2 = "=0.10.9"
 hkdf = "=0.12.4"
-ml-kem = { version = "=0.3.2", features = ["getrandom"] }
+ml-kem = { version = "=0.3.4", features = ["getrandom"] }
 scrypt = { version = "0.11", default-features = false }
 x-wing = { version = "=0.1.1", features = ["getrandom", "zeroize"] }
 zeroize = { version = "1", features = ["derive"] }

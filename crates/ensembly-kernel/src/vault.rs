@@ -181,7 +181,7 @@ pub fn seal(plaintext: &[u8], unlock: &[u8]) -> Result<SealedBlob, VaultError> {
 
 /// True when the blob predates the hybrid seal and should be resealed.
 pub fn is_legacy(blob: &SealedBlob) -> bool {
-    blob.wrapped_seed.is_none()
+    blob.suite != VAULT_SUITE && blob.wrapped_seed.is_none()
 }
 
 /// Unseal either format. Wrong or empty key → UnlockDenied (stolen disk without key stays sealed).
@@ -190,16 +190,15 @@ pub fn unseal(blob: &SealedBlob, unlock: &[u8]) -> Result<Vec<u8>, VaultError> {
         return Err(VaultError::UnlockDenied);
     }
     let ct = hex::decode(&blob.ciphertext_hex).map_err(|_| VaultError::Malformed)?;
-    match &blob.wrapped_seed {
-        Some(wrapped) => {
-            if pqseal::detect(&ct) != Some(pqseal::VERSION) {
-                return Err(VaultError::Malformed);
-            }
-            let sk = unwrap_seed(wrapped, unlock)?;
-            pqseal::open(&sk, &ct, ENVELOPE_AAD).map_err(|_| VaultError::UnlockDenied)
-        }
-        None => unseal_legacy(blob, &ct, unlock),
+    if blob.suite != VAULT_SUITE && blob.wrapped_seed.is_none() {
+        return unseal_legacy(blob, &ct, unlock);
     }
+    let wrapped = blob.wrapped_seed.as_ref().ok_or(VaultError::Malformed)?;
+    if pqseal::detect(&ct) != Some(pqseal::VERSION) {
+        return Err(VaultError::Malformed);
+    }
+    let sk = unwrap_seed(wrapped, unlock)?;
+    pqseal::open(&sk, &ct, ENVELOPE_AAD).map_err(|_| VaultError::UnlockDenied)
 }
 
 /// Dual-read legacy: try write-side prefix first, then the ensembly-named prefix.
@@ -330,7 +329,28 @@ mod tests {
     fn hybrid_blob_never_opens_on_legacy_path() {
         let mut blob = seal(b"secret", b"k").unwrap();
         blob.wrapped_seed = None;
-        assert!(unseal(&blob, b"k").is_err());
+        assert!(matches!(
+            unseal(&blob, b"k").unwrap_err(),
+            VaultError::Malformed
+        ));
+    }
+
+    #[test]
+    fn hybrid_suite_refuses_legacy_ciphertext() {
+        let legacy = legacy_fixture();
+        let mut forged = seal(b"x", b"legacy-fixture-unlock").unwrap();
+        forged.nonce_hex = legacy.nonce_hex.clone();
+        forged.ciphertext_hex = legacy.ciphertext_hex.clone();
+        assert!(matches!(
+            unseal(&forged, b"legacy-fixture-unlock").unwrap_err(),
+            VaultError::Malformed
+        ));
+        let mut relabeled = legacy;
+        relabeled.suite = VAULT_SUITE.into();
+        assert!(matches!(
+            unseal(&relabeled, b"legacy-fixture-unlock").unwrap_err(),
+            VaultError::Malformed
+        ));
     }
 
     #[test]
