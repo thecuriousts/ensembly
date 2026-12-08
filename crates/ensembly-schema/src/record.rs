@@ -965,6 +965,7 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(path).unwrap(), generated);
     }
+
     fn one_of_each_status() -> [Status; 8] {
         [
             Status::Intended,
