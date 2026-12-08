@@ -19,9 +19,10 @@ Feature: Applications ledger record adapter
   A row with no submit time stores the import clock and marks that stamp synthetic.
   Writer identity is the configured ENSEMBLY_WRITER value. Fixtures use laptop-1, laptop-2, and mac-mini.
 
-  Known limit: the key cannot record a return to an earlier stage.
-  submitted -> interview -> submitted is refused.
-  The ledger stays the truth. The log is never rewritten. That link blocks the rest of the import.
+  A return to an earlier stage appends a new event under the key link, stage, N at a higher version.
+  submitted -> interview -> submitted imports as submitted, 2. The first visit keeps link, stage.
+  When link, stage, N would pass 200 characters, the re-entry key uses a link prefix, ~, and 16 hex characters of the SHA-256 of the full link, built to fit 200.
+  The ledger stays the truth. The log is never rewritten. Other links import as usual.
 
   Scenario: Every ledger status maps
     Given the six ledger statuses
@@ -45,11 +46,13 @@ Feature: Applications ledger record adapter
     And the ledger bytes are unchanged
     And a same key with different ledger fields is refused
 
-  Scenario: A return to an earlier stage is refused
+  Scenario: A return to an earlier stage is re-entered
     Given one link that moved submitted, then interview, then submitted
     When import runs
-    Then the command exits non-zero and names that link
-    And the log bytes match the log from before that import
+    Then the log gains one event keyed link, submitted, 2
+    And the older log lines are unchanged
+    And the other links import as usual
+    And a second import appends nothing
     And the ledger bytes are unchanged
 
   Scenario: Compare reports each link and writes nothing
