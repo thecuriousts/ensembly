@@ -411,6 +411,65 @@ fn a_regressed_link_does_not_block_the_other_links() {
 }
 
 #[test]
+fn long_link_reentry_at_the_key_limit_commits_with_the_other_links() {
+    for first_visit in [199, 200] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        let ledger = data.join("ledger.jsonl");
+        let log = data.join("events.jsonl");
+        let base = "https://jobs.example.test/";
+        let link = format!(
+            "{base}{}",
+            "a".repeat(first_visit - "\tsubmitted".len() - base.len())
+        );
+        let line = |l: &str, st: &str| {
+            format!(
+                "{{\"company\":\"Birch Fictional\",\"role\":\"Ledger Clerk\",\"link\":\"{l}\",\"status\":\"{st}\",\"submit_time\":\"2026-10-26T18:59:00+01:00\",\"cv_version\":\"cv-sample-1\"}}\n"
+            )
+        };
+        let import = || {
+            let out = run(ensembly_as(dir.path(), "laptop-1")
+                .args(import_args(
+                    ledger.to_str().unwrap(),
+                    log.to_str().unwrap(),
+                    "laptop-1",
+                ))
+                .args(["--at", "2026-11-01T12:00:00+01:00"]));
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.status.success(), "{first_visit}: {text}");
+            text
+        };
+        let submitted = line(&link, "submitted");
+        let withdrawn = line(&link, "withdrawn");
+        fs::write(&ledger, &submitted).unwrap();
+        import();
+        fs::write(&ledger, format!("{submitted}{withdrawn}")).unwrap();
+        assert!(import().contains("\"appended\":1"));
+        let before = fs::read(&log).unwrap();
+        fs::write(
+            &ledger,
+            format!(
+                "{submitted}{withdrawn}{}{submitted}",
+                line("https://jobs.example.test/gum/9", "prepared")
+            ),
+        )
+        .unwrap();
+        let ledger_bytes = fs::read(&ledger).unwrap();
+        assert!(import().contains("\"appended\":2"));
+        let after = fs::read(&log).unwrap();
+        assert!(after.starts_with(&before));
+        assert!(import().contains("\"appended\":0"));
+        assert_eq!(fs::read(&log).unwrap(), after);
+        assert_eq!(fs::read(&ledger).unwrap(), ledger_bytes);
+    }
+}
+
+#[test]
 fn compare_exit_code_splits_mismatch_from_error() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = write_ledger(dir.path());

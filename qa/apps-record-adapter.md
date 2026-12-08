@@ -12,6 +12,7 @@ writers        configured ENSEMBLY_WRITER identity; fixtures use laptop-1, lapto
 
 re-entry       submitted -> interview -> submitted appends key link, stage, N (N = 2 first)
                first visit keeps link, stage; the ledger stays the truth; the log is never rewritten
+               over 200 chars: link prefix + ~ + 16 hex of SHA-256(link) + stage + N, built to fit 200
                other links import as usual
 ```
 

@@ -21,6 +21,7 @@ Feature: Applications ledger record adapter
 
   A return to an earlier stage appends a new event under the key link, stage, N at a higher version.
   submitted -> interview -> submitted imports as submitted, 2. The first visit keeps link, stage.
+  When link, stage, N would pass 200 characters, the re-entry key uses a link prefix, ~, and 16 hex characters of the SHA-256 of the full link, built to fit 200.
   The ledger stays the truth. The log is never rewritten. Other links import as usual.
 
   Scenario: Every ledger status maps

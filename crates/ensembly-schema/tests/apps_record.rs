@@ -406,6 +406,47 @@ fn reentry_key_fits_the_key_limit_for_a_long_link() {
 }
 
 #[test]
+fn long_link_reentry_at_199_and_200_appends_with_other_links_and_reimports_nothing() {
+    let _writer = setup();
+    let fresh = "https://jobs.example.test/gum/9";
+    for first_visit in [199, 200] {
+        let base = "https://jobs.example.test/";
+        let link = format!(
+            "{base}{}",
+            "a".repeat(first_visit - "\tsubmitted".len() - base.len())
+        );
+        let mut log = Vec::new();
+        walk(&mut log, &link, &[Status::Submitted, Status::Withdrawn]);
+        assert_eq!(log[0].key.0.chars().count(), first_visit);
+        let rows = [
+            row(Status::Submitted, &link, Some(SENT), false),
+            row(Status::Prepared, fresh, None, false),
+        ];
+        let planned = import_plan(&log, &rows, "laptop-1", AT).unwrap();
+        assert_eq!(planned.len(), 2, "{first_visit}");
+        assert!(planned
+            .iter()
+            .any(|event| event.key.0 == format!("{fresh}\tintended")));
+        let reentry = &planned
+            .iter()
+            .find(|event| event.aggregate.0 == link)
+            .unwrap()
+            .key
+            .0;
+        assert!(reentry.chars().count() <= 200);
+        assert!(
+            reentry.contains('~') && reentry.ends_with("\tsubmitted\t2"),
+            "{reentry}"
+        );
+        let stored = reentry.clone();
+        log.extend(planned);
+        let again = import_plan(&log, &rows, "laptop-1", "2026-12-01T08:00:00+01:00").unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        assert!(log.iter().any(|event| event.key.0 == stored));
+    }
+}
+
+#[test]
 fn compare_rejects_a_different_submit_time() {
     let _writer = setup();
     let link = "https://jobs.example.test/birch/2";

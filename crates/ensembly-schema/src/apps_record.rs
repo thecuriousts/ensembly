@@ -18,6 +18,7 @@ use crate::record::{
 use crate::replay::replay;
 use crate::{link_key, LedgerRow};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +135,10 @@ pub fn import_plan(
                 planned.push(event);
             }
         }
+    }
+    for event in &planned {
+        crate::idempotency::clamp_key(&event.key.0)
+            .map_err(|err| format!("{err}: {}", event.aggregate.0))?;
     }
     let report = diff(rows, &staged, false)?;
     if report.mismatches.is_empty() {
@@ -364,8 +369,26 @@ fn event_key(
         .count();
     match visits {
         0 => first_visit,
-        _ => format!("{first_visit}\t{}", visits + 1),
+        _ => reentry_key(link, &token, visits + 1),
     }
+}
+
+fn reentry_key(link: &str, token: &str, n: usize) -> String {
+    let plain = format!("{link}\t{token}\t{n}");
+    if within_key_limit(&plain) {
+        return plain;
+    }
+    let digest = hex::encode(&Sha256::digest(link.as_bytes())[..8]);
+    let tail = format!("~{digest}\t{token}\t{n}");
+    let keep = REENTRY_KEY_LIMIT.saturating_sub(tail.chars().count());
+    let prefix: String = link.chars().take(keep).collect();
+    format!("{prefix}{tail}")
+}
+
+const REENTRY_KEY_LIMIT: usize = 200;
+
+fn within_key_limit(key: &str) -> bool {
+    key.chars().count() <= REENTRY_KEY_LIMIT
 }
 
 fn known_submit(row: &LedgerRow) -> bool {
