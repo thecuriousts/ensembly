@@ -1,8 +1,8 @@
 //! Ledger status maps onto record events. The ledger file is not this crate's writer.
 
 use ensembly_schema::{
-    compare_ledger, import_plan, map_ledger_status, map_ledger_status_name, AppEventPayload,
-    EventEnvelope, LedgerRow, RecordStatus, Status,
+    compare_ledger, import_plan, map_ledger_status, map_ledger_status_name, phase_of, shown_status,
+    AppEventPayload, EventEnvelope, LedgerRow, Phase, RecordStatus, Source, Status,
 };
 
 use std::sync::{Mutex, MutexGuard};
@@ -444,6 +444,42 @@ fn long_link_reentry_at_199_and_200_appends_with_other_links_and_reimports_nothi
         assert!(again.is_empty(), "{again:?}");
         assert!(log.iter().any(|event| event.key.0 == stored));
     }
+}
+
+#[test]
+fn legacy_unknown_evidence_is_never_upgraded_through_replay() {
+    let _writer = setup();
+    let rows = [
+        row(
+            Status::Interview,
+            "https://jobs.example.test/cedar/3",
+            None,
+            true,
+        ),
+        row(
+            Status::Rejected,
+            "https://jobs.example.test/drift/4",
+            None,
+            true,
+        ),
+    ];
+    let log = import_plan(&[], &rows, "laptop-1", AT).unwrap();
+    let replayed = ensembly_schema::replay(&log).unwrap();
+    assert_eq!(replayed.len(), 2);
+    for row in &replayed {
+        let status = &row.event.payload.status;
+        let (RecordStatus::NextStage { evidence, .. } | RecordStatus::Rejected { evidence }) =
+            status
+        else {
+            panic!("{status:?}");
+        };
+        assert_eq!(evidence.source, Source::LegacyUnknown);
+        assert_eq!(evidence.text.0, "legacy-unknown");
+        let shown = shown_status(status, phase_of(status));
+        assert_eq!(&shown, status);
+    }
+    assert_eq!(phase_of(&replayed[0].event.payload.status), Phase::Verified);
+    assert_eq!(phase_of(&replayed[1].event.payload.status), Phase::Failed);
 }
 
 #[test]

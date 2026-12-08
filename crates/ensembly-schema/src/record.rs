@@ -203,6 +203,54 @@ impl fmt::Display for IllegalTransition {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Intent,
+    Acted,
+    Verified,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IllegalPhase {
+    pub from: Phase,
+    pub to: Phase,
+}
+
+impl fmt::Display for IllegalPhase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "illegal phase move {:?} to {:?}", self.from, self.to)
+    }
+}
+
+pub fn phase_of(status: &Status) -> Phase {
+    match status {
+        Status::Intended => Phase::Intent,
+        Status::Submitted { .. } => Phase::Acted,
+        Status::Confirmed { .. } | Status::NextStage { .. } => Phase::Verified,
+        Status::Rejected { .. }
+        | Status::Silent { .. }
+        | Status::Expired { .. }
+        | Status::Withdrawn => Phase::Failed,
+    }
+}
+
+pub fn phase_transition(from: Phase, to: Phase) -> Result<Phase, IllegalPhase> {
+    match (from, to) {
+        (Phase::Intent, Phase::Acted)
+        | (Phase::Acted, Phase::Verified)
+        | (Phase::Intent | Phase::Acted | Phase::Verified, Phase::Failed) => Ok(to),
+        _ => Err(IllegalPhase { from, to }),
+    }
+}
+
+pub fn shown_status(status: &Status, phase: Phase) -> Status {
+    match phase {
+        Phase::Intent | Phase::Acted => Status::Intended,
+        Phase::Verified | Phase::Failed => status.clone(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
@@ -916,5 +964,115 @@ mod tests {
             std::fs::write(&path, &generated).unwrap();
         }
         assert_eq!(std::fs::read_to_string(path).unwrap(), generated);
+    }
+
+    fn one_of_each_status() -> [Status; 8] {
+        [
+            Status::Intended,
+            Status::Submitted {
+                submit: SubmitTime::Unknown,
+            },
+            Status::Confirmed { evidence: ev("c") },
+            Status::Rejected { evidence: ev("r") },
+            Status::NextStage {
+                n: 1,
+                evidence: ev("n"),
+            },
+            Status::Silent { since: t() },
+            Status::Expired { at: t() },
+            Status::Withdrawn,
+        ]
+    }
+
+    #[test]
+    fn phase_of_covers_every_status() {
+        let phases: Vec<Phase> = one_of_each_status().iter().map(phase_of).collect();
+        assert_eq!(
+            phases,
+            [
+                Phase::Intent,
+                Phase::Acted,
+                Phase::Verified,
+                Phase::Failed,
+                Phase::Verified,
+                Phase::Failed,
+                Phase::Failed,
+                Phase::Failed,
+            ]
+        );
+    }
+
+    #[test]
+    fn legal_phase_edges_pass() {
+        use Phase::*;
+        for (from, to) in [
+            (Intent, Acted),
+            (Acted, Verified),
+            (Intent, Failed),
+            (Acted, Failed),
+            (Verified, Failed),
+        ] {
+            assert_eq!(phase_transition(from, to), Ok(to));
+        }
+    }
+
+    #[test]
+    fn only_the_five_phase_edges_are_legal() {
+        use Phase::*;
+        let all = [Intent, Acted, Verified, Failed];
+        let legal = all
+            .iter()
+            .flat_map(|from| all.iter().map(move |to| (*from, *to)))
+            .filter(|(from, to)| phase_transition(*from, *to).is_ok())
+            .count();
+        assert_eq!(legal, 5);
+    }
+
+    #[test]
+    fn intent_cannot_skip_to_verified() {
+        let err = phase_transition(Phase::Intent, Phase::Verified).unwrap_err();
+        assert_eq!((err.from, err.to), (Phase::Intent, Phase::Verified));
+        assert!(err.to_string().contains("Intent"));
+    }
+
+    #[test]
+    fn failed_is_terminal() {
+        for to in [Phase::Intent, Phase::Acted, Phase::Verified, Phase::Failed] {
+            assert!(phase_transition(Phase::Failed, to).is_err());
+        }
+    }
+
+    #[test]
+    fn shown_status_is_intended_until_verified() {
+        let submitted = Status::Submitted {
+            submit: SubmitTime::Unknown,
+        };
+        assert_eq!(
+            shown_status(&submitted, phase_of(&submitted)),
+            Status::Intended
+        );
+        assert_eq!(
+            shown_status(&Status::Intended, Phase::Intent),
+            Status::Intended
+        );
+        let confirmed = Status::Confirmed { evidence: ev("c") };
+        assert_eq!(shown_status(&confirmed, Phase::Verified), confirmed);
+        let rejected = Status::Rejected { evidence: ev("r") };
+        assert_eq!(shown_status(&rejected, Phase::Failed), rejected);
+    }
+
+    #[test]
+    fn shown_status_keeps_the_stored_evidence_untouched() {
+        let legacy = Evidence {
+            source: Source::LegacyUnknown,
+            at: t(),
+            text: TextForm("legacy-unknown".into()),
+        };
+        let stored = Status::NextStage {
+            n: 1,
+            evidence: legacy,
+        };
+        let shown = shown_status(&stored, phase_of(&stored));
+        assert_eq!(shown, stored);
     }
 }
