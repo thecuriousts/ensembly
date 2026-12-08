@@ -6,7 +6,9 @@
 //! ledger has none. A row with no submit time stores the caller clock and sets
 //! `synthetic_time`; that clock is not part of idempotency. Sameness uses the
 //! ledger fields only, so a second import with another writer or another clock
-//! appends nothing. A return to an earlier stage is refused.
+//! appends nothing. A return to an earlier stage appends a new event under the
+//! key `<link>\t<stage>\t<N>` at a higher version; the first visit keeps
+//! `<link>\t<stage>`.
 
 use crate::identity::{require_configured_writer, validate_writer_identity};
 use crate::record::{
@@ -323,7 +325,7 @@ fn build_event(
     Ok(EventEnvelope::with_payload(
         EventId(ulid::Ulid::new()),
         AggregateId(key.to_string()),
-        IdempotencyKey(format!("{key}\t{}", stage_token(&status))),
+        IdempotencyKey(event_key(key, &status, existing)),
         Version(next_version(existing, key)),
         when(row, at)?,
         at.clone(),
@@ -337,6 +339,33 @@ fn build_event(
             status,
         },
     ))
+}
+
+fn event_key(
+    link: &str,
+    status: &RecordStatus,
+    existing: &[EventEnvelope<AppEventPayload>],
+) -> String {
+    let token = stage_token(status);
+    let first_visit = format!("{link}\t{token}");
+    let logged: Vec<_> = existing
+        .iter()
+        .filter(|event| event.aggregate.0 == link)
+        .collect();
+    let Some(latest) = logged.iter().max_by_key(|event| event.version) else {
+        return first_visit;
+    };
+    if stage_token(&latest.payload.status) == token {
+        return latest.key.0.clone();
+    }
+    let visits = logged
+        .iter()
+        .filter(|event| stage_token(&event.payload.status) == token)
+        .count();
+    match visits {
+        0 => first_visit,
+        _ => format!("{first_visit}\t{}", visits + 1),
+    }
 }
 
 fn known_submit(row: &LedgerRow) -> bool {

@@ -258,30 +258,151 @@ fn reimport_ignores_writer_and_a_new_clock() {
     assert!(other.is_empty(), "{other:?}");
 }
 
+const SENT: &str = "2026-10-26T18:59:00+01:00";
+
+fn walk(log: &mut Vec<Events>, link: &str, stages: &[Status]) {
+    for status in stages {
+        let step = row(*status, link, Some(SENT), false);
+        let planned = import_plan(log, &[step], "laptop-1", AT).unwrap();
+        assert_eq!(planned.len(), 1, "{status:?}");
+        log.extend(planned);
+    }
+}
+
+type Events = EventEnvelope<AppEventPayload>;
+
+fn keys(log: &[Events]) -> Vec<String> {
+    log.iter()
+        .map(|event| event.key.0.replace('\t', "|"))
+        .collect()
+}
+
 #[test]
-fn return_to_an_earlier_stage_names_the_link() {
+fn return_to_an_earlier_stage_reenters_under_numbered_key() {
     let _writer = setup();
     let link = "https://jobs.example.test/birch/2";
-    let submitted = row(
+    let mut log = Vec::new();
+    walk(&mut log, link, &[Status::Submitted, Status::Interview]);
+    let back = row(Status::Submitted, link, Some(SENT), false);
+    let planned = import_plan(&log, &[back], "laptop-1", AT).unwrap();
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].key.0, format!("{link}\tsubmitted\t2"));
+    assert_eq!(planned[0].version.0, 3);
+    log.extend(planned);
+    let rows = ensembly_schema::replay(&log).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        stage_of(&rows[0].event),
+        "submitted",
+        "{:?}",
+        rows[0].event.payload.status
+    );
+}
+
+fn stage_of(event: &Events) -> String {
+    ensembly_schema::stage_token(&event.payload.status)
+}
+
+#[test]
+fn regressed_link_does_not_block_other_links() {
+    let _writer = setup();
+    let link = "https://jobs.example.test/birch/2";
+    let fresh = "https://jobs.example.test/amber/1";
+    let mut log = Vec::new();
+    walk(&mut log, link, &[Status::Submitted, Status::Interview]);
+    let rows = [
+        row(Status::Submitted, link, Some(SENT), false),
+        row(Status::Prepared, fresh, None, false),
+    ];
+    let planned = import_plan(&log, &rows, "laptop-1", AT).unwrap();
+    assert_eq!(
+        keys(&planned),
+        [format!("{fresh}|intended"), format!("{link}|submitted|2")]
+    );
+}
+
+#[test]
+fn reentry_reimport_appends_nothing() {
+    let _writer = setup();
+    let link = "https://jobs.example.test/birch/2";
+    let mut log = Vec::new();
+    walk(
+        &mut log,
+        link,
+        &[Status::Submitted, Status::Interview, Status::Submitted],
+    );
+    let rows = [row(Status::Submitted, link, Some(SENT), false)];
+    let again = import_plan(&log, &rows, "laptop-1", "2026-11-02T09:30:00+01:00").unwrap();
+    assert!(again.is_empty(), "{again:?}");
+    drop(_writer);
+    let _writer = with_writer("mac-mini");
+    let other = import_plan(&log, &rows, "mac-mini", "2026-12-01T08:00:00+01:00").unwrap();
+    assert!(other.is_empty(), "{other:?}");
+}
+
+#[test]
+fn same_stage_changed_content_still_conflicts() {
+    let _writer = setup();
+    let link = "https://jobs.example.test/birch/2";
+    let mut log = Vec::new();
+    walk(&mut log, link, &[Status::Submitted]);
+    let mut renamed = row(Status::Submitted, link, Some(SENT), false);
+    renamed.company = "Other Fictional".into();
+    let err = import_plan(&log, &[renamed], "laptop-1", AT).unwrap_err();
+    assert!(err.contains(&format!("{link}\tsubmitted")), "{err}");
+    assert!(!err.contains("\t2"), "{err}");
+    walk(&mut log, link, &[Status::Interview, Status::Submitted]);
+    let moved = row(
         Status::Submitted,
         link,
-        Some("2026-10-26T18:59:00+01:00"),
+        Some("2026-10-27T09:00:00+01:00"),
         false,
     );
-    let interview = row(
+    let err = import_plan(&log, &[moved], "laptop-1", AT).unwrap_err();
+    assert!(err.contains(&format!("{link}\tsubmitted\t2")), "{err}");
+    assert!(err.contains("does not rewrite"), "{err}");
+}
+
+#[test]
+fn second_reentry_gets_three() {
+    let _writer = setup();
+    let link = "https://jobs.example.test/birch/2";
+    let mut log = Vec::new();
+    let stages = [
+        Status::Submitted,
         Status::Interview,
-        link,
-        Some("2026-10-26T18:59:00+01:00"),
-        false,
+        Status::Submitted,
+        Status::Interview,
+        Status::Submitted,
+    ];
+    walk(&mut log, link, &stages);
+    let versions: Vec<u64> = log.iter().map(|event| event.version.0).collect();
+    assert_eq!(versions, [1, 2, 3, 4, 5]);
+    assert_eq!(
+        keys(&log),
+        [
+            format!("{link}|submitted"),
+            format!("{link}|next-stage:1"),
+            format!("{link}|submitted|2"),
+            format!("{link}|next-stage:1|2"),
+            format!("{link}|submitted|3"),
+        ]
     );
-    let first = import_plan(&[], std::slice::from_ref(&submitted), "laptop-1", AT).unwrap();
-    let second = import_plan(&first, &[interview], "laptop-1", AT).unwrap();
-    let mut log = first;
-    log.extend(second);
-    let err = import_plan(&log, &[submitted], "laptop-1", AT).unwrap_err();
-    assert!(err.contains(link), "{err}");
-    assert!(err.contains("submitted"), "{err}");
-    assert!(err.contains("next-stage:1"), "{err}");
+}
+
+#[test]
+fn reentry_key_fits_the_key_limit_for_a_long_link() {
+    let _writer = setup();
+    let link = format!("https://jobs.example.test/{}", "a".repeat(160));
+    let mut log = Vec::new();
+    walk(
+        &mut log,
+        &link,
+        &[Status::Submitted, Status::Interview, Status::Submitted],
+    );
+    assert!(log
+        .iter()
+        .all(|event| ensembly_schema::clamp_key(&event.key.0).is_ok()));
 }
 
 #[test]
