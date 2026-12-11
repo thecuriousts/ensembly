@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,17 @@ pub enum Approval {
     Yes,
     /// No.
     No,
+}
+
+/// How the existing cloud path ended for a `KeepExisting` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ExistingResult {
+    /// The existing path produced an answer.
+    Served,
+    /// The existing path failed.
+    Failed,
 }
 
 /// Who or what allowed a cloud call.
@@ -91,6 +103,14 @@ struct CloudRequestedLine<'a> {
 }
 
 #[derive(Debug, Serialize)]
+struct ExistingPathLine<'a> {
+    call_id: &'a str,
+    ts: String,
+    tier: &'static str,
+    outcome: ExistingResult,
+}
+
+#[derive(Debug, Serialize)]
 struct CloudResultLine<'a> {
     call_id: &'a str,
     ts: String,
@@ -106,6 +126,7 @@ enum Line<'a> {
     Approval(ApprovalLine<'a>),
     CloudRequested(CloudRequestedLine<'a>),
     CloudResult(CloudResultLine<'a>),
+    ExistingPathResult(ExistingPathLine<'a>),
 }
 
 pub(crate) fn now() -> String {
@@ -119,6 +140,7 @@ pub(crate) fn now() -> String {
 #[derive(Debug)]
 pub struct ProvenanceLog {
     path: PathBuf,
+    lock_path: PathBuf,
 }
 
 impl ProvenanceLog {
@@ -133,9 +155,24 @@ impl ProvenanceLog {
             fs::create_dir_all(parent)?;
         }
         OpenOptions::new().create(true).append(true).open(path)?;
+        let mut lock_path = OsString::from(path);
+        lock_path.push(".lock");
         Ok(Self {
             path: path.to_path_buf(),
+            lock_path: PathBuf::from(lock_path),
         })
+    }
+
+    /// Run a check-then-append under an exclusive file lock, so two handles or two
+    /// processes on the same log can never both act on one yes. The lock is released
+    /// when the sidecar file is dropped, including on an error.
+    fn exclusive<T>(&self, work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.lock_path)?;
+        lock.lock()?;
+        work()
     }
 
     fn append(&self, line: &Line<'_>) -> Result<(), Error> {
@@ -167,18 +204,22 @@ impl ProvenanceLog {
     /// Returns [`Error::NotAwaitingApproval`] if `call_id` has no call line that
     /// ended in `awaiting_approval`, and [`Error::Log`] if the line cannot be appended.
     pub fn record_approval(&self, call_id: &str, approval: Approval) -> Result<(), Error> {
-        let awaiting = self.read()?.iter().any(|v| {
-            v["event"] == "call" && v["call_id"] == call_id && v["outcome"] == "awaiting_approval"
-        });
-        if !awaiting {
-            return Err(Error::NotAwaitingApproval);
-        }
-        self.append(&Line::Approval(ApprovalLine {
-            approval_ref: call_id,
-            ts: now(),
-            approval,
-            approved_by: Approver::Human,
-        }))
+        self.exclusive(|| {
+            let awaiting = self.read()?.iter().any(|v| {
+                v["event"] == "call"
+                    && v["call_id"] == call_id
+                    && v["outcome"] == "awaiting_approval"
+            });
+            if !awaiting {
+                return Err(Error::NotAwaitingApproval);
+            }
+            self.append(&Line::Approval(ApprovalLine {
+                approval_ref: call_id,
+                ts: now(),
+                approval,
+                approved_by: Approver::Human,
+            }))
+        })
     }
 
     /// May the caller make its cloud call for `call_id` now?
@@ -192,25 +233,56 @@ impl ProvenanceLog {
     ///
     /// Returns [`Error::Log`] if the log cannot be read or appended.
     pub fn cloud_after_approval(&self, call_id: &str) -> Result<Outcome, Error> {
-        let lines = self.read()?;
-        let named = |v: &Value, key: &str| v[key] == call_id;
-        let said = |word: &str| {
-            lines.iter().any(|v| {
-                v["event"] == "approval" && named(v, "approval_ref") && v["approval"] == word
-            })
-        };
-        let used = lines
-            .iter()
-            .any(|v| v["event"] == "cloud_requested" && named(v, "call_id"));
-        if said("yes") && !said("no") && !used {
+        self.exclusive(|| {
+            let lines = self.read()?;
+            let covered = usable_yes(&lines, call_id)
+                && !lines
+                    .iter()
+                    .any(|v| v["event"] == "cloud_requested" && v["call_id"] == call_id);
+            if !covered {
+                return Ok(Outcome::NeedsHuman);
+            }
             self.append(&Line::CloudRequested(CloudRequestedLine {
                 call_id,
                 ts: now(),
             }))?;
             Ok(Outcome::CloudRequested)
-        } else {
-            Ok(Outcome::NeedsHuman)
-        }
+        })
+    }
+
+    /// Append how the existing cloud path ended for a `KeepExisting` call: a line keyed
+    /// by `call_id` with `tier = "existing_path"`. One result per call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotExistingPath`] unless `call_id` was handed to the existing
+    /// path, [`Error::AlreadyRecorded`] if it already has a result, and [`Error::Log`]
+    /// if the line cannot be appended.
+    pub fn record_existing_path(
+        &self,
+        call_id: &str,
+        outcome: ExistingResult,
+    ) -> Result<(), Error> {
+        self.exclusive(|| {
+            let lines = self.read()?;
+            let handed_over = lines.iter().any(|v| {
+                v["event"] == "call"
+                    && v["call_id"] == call_id
+                    && v["cloud"]["approved_by"] == "existing_path"
+            });
+            if !handed_over {
+                return Err(Error::NotExistingPath);
+            }
+            if has_line(&lines, "existing_path_result", call_id) {
+                return Err(Error::AlreadyRecorded);
+            }
+            self.append(&Line::ExistingPathResult(ExistingPathLine {
+                call_id,
+                ts: now(),
+                tier: "existing_path",
+                outcome,
+            }))
+        })
     }
 
     /// Append the result of a cloud call the caller made after a
@@ -218,19 +290,52 @@ impl ProvenanceLog {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Log`] if the line cannot be appended.
+    /// Returns [`Error::NoApproval`] unless a yes covers `call_id` and
+    /// [`Outcome::CloudRequested`] was given for it, [`Error::AlreadyRecorded`] if the
+    /// call already has a cloud result, and [`Error::Log`] if the line cannot be appended.
     pub fn record_cloud(
         &self,
         call_id: &str,
         model: &ModelRef,
         cost_micro_usd: u64,
     ) -> Result<(), Error> {
-        self.append(&Line::CloudResult(CloudResultLine {
-            call_id,
-            ts: now(),
-            model_id: &model.id,
-            revision: &model.revision,
-            cost_micro_usd,
-        }))
+        self.exclusive(|| {
+            let lines = self.read()?;
+            if !usable_yes(&lines, call_id) || !has_line(&lines, "cloud_requested", call_id) {
+                return Err(Error::NoApproval);
+            }
+            if has_line(&lines, "cloud_result", call_id) {
+                return Err(Error::AlreadyRecorded);
+            }
+            self.append(&Line::CloudResult(CloudResultLine {
+                call_id,
+                ts: now(),
+                model_id: &model.id,
+                revision: &model.revision,
+                cost_micro_usd,
+            }))
+        })
     }
+}
+
+/// Is there a line of `event` for this call?
+fn has_line(lines: &[Value], event: &str, call_id: &str) -> bool {
+    let key = if event == "approval" {
+        "approval_ref"
+    } else {
+        "call_id"
+    };
+    lines
+        .iter()
+        .any(|v| v["event"] == event && v[key] == call_id)
+}
+
+/// A yes names this call, and no `no` does.
+fn usable_yes(lines: &[Value], call_id: &str) -> bool {
+    let said = |word: &str| {
+        lines.iter().any(|v| {
+            v["event"] == "approval" && v["approval_ref"] == call_id && v["approval"] == word
+        })
+    };
+    said("yes") && !said("no")
 }
