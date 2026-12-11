@@ -1,5 +1,5 @@
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path};
 
 use serde::Deserialize;
@@ -245,12 +245,16 @@ impl Model {
         }
     }
 
-    /// Recompute each file's size and sha256 under `dir` and compare with the manifest.
+    /// Recompute each file's size and sha256 under `dir` and compare with the manifest,
+    /// then check that every weights file starts like the declared format: the GGUF magic,
+    /// a safetensors length and JSON header, or an ONNX protobuf start. A pickle renamed
+    /// `.gguf` fails here. An audited exception is not header-checked.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Unreadable`] if a file cannot be read and
-    /// [`Refusal::Changed`] if its size or sha256 differs.
+    /// Returns [`Refusal::Unreadable`] if a file cannot be read,
+    /// [`Refusal::Changed`] if its size or sha256 differs, and
+    /// [`Refusal::FormatMismatch`] if a weights file has the wrong header.
     pub fn verify(&self, dir: &Path) -> Result<(), Refusal> {
         for file in &self.files {
             let unreadable = |_: io::Error| Refusal::Unreadable {
@@ -264,7 +268,70 @@ impl Model {
                     path: file.path.clone(),
                 });
             }
+            if is_weights(&file.path) && !header_matches(self.format, &dir.join(&file.path), size) {
+                return Err(Refusal::FormatMismatch {
+                    path: file.path.clone(),
+                });
+            }
         }
         Ok(())
     }
 }
+
+/// Extensions of files that hold weights, whatever the row declares.
+fn is_weights(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|e| {
+        [
+            "gguf",
+            "safetensors",
+            "onnx",
+            "bin",
+            "pt",
+            "pth",
+            "ckpt",
+            "pkl",
+        ]
+        .iter()
+        .any(|w| e.eq_ignore_ascii_case(w))
+    })
+}
+
+/// Does the start of the file at `path` fit `format`? `size` is its length in bytes.
+fn header_matches(format: Format, path: &Path, size: u64) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    match format {
+        Format::AuditedException => true,
+        Format::Gguf => {
+            let mut head = [0u8; 8];
+            file.read_exact(&mut head).is_ok()
+                && head.starts_with(b"GGUF")
+                && (1..=3).contains(&u32::from_le_bytes([head[4], head[5], head[6], head[7]]))
+        }
+        Format::Onnx => {
+            // A protobuf message that opens with field 1 (ir_version) as a small varint.
+            let mut head = [0u8; 2];
+            file.read_exact(&mut head).is_ok() && head[0] == 0x08 && head[1] < 0x80
+        }
+        Format::Safetensors => {
+            let mut len = [0u8; 8];
+            if file.read_exact(&mut len).is_err() {
+                return false;
+            }
+            let len = u64::from_le_bytes(len);
+            if !(2..=MAX_SAFETENSORS_HEADER).contains(&len) || len > size.saturating_sub(8) {
+                return false;
+            }
+            let Ok(len) = usize::try_from(len) else {
+                return false;
+            };
+            let mut header = vec![0u8; len];
+            file.read_exact(&mut header).is_ok()
+                && serde_json::from_slice::<serde_json::Value>(&header).is_ok_and(|v| v.is_object())
+        }
+    }
+}
+
+/// The reference safetensors reader refuses headers over 100 MB.
+const MAX_SAFETENSORS_HEADER: u64 = 100_000_000;
