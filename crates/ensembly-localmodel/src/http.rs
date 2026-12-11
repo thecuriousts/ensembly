@@ -69,11 +69,6 @@ pub fn post_json(
     serde_json::from_slice(&reply).map_err(|_| HttpError::Malformed)
 }
 
-/// `GET /health` on the service's local port. The health path is at the root, not under the base path.
-pub(crate) fn health(endpoint: &Endpoint, timeout: Duration) -> Result<(), HttpError> {
-    exchange(endpoint, "GET", "/health", None, timeout).map(|_| ())
-}
-
 fn exchange(
     endpoint: &Endpoint,
     method: &str,
