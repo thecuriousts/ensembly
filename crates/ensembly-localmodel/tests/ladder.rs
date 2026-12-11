@@ -43,11 +43,11 @@ impl TierRunner for Fake {
     fn tier(&self) -> Tier {
         self.tier
     }
-    fn model(&self) -> Option<ModelRef> {
-        self.model.clone()
+    fn model(&self) -> Option<&ModelRef> {
+        self.model.as_ref()
     }
-    fn host(&self) -> Option<String> {
-        self.host.clone()
+    fn host(&self) -> Option<&str> {
+        self.host.as_deref()
     }
     fn run(&self, _request: &Request) -> TierResult {
         self.calls.fetch_add(1, Ordering::SeqCst);

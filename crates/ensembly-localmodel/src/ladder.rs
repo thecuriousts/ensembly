@@ -169,12 +169,12 @@ impl Ladder {
                 }
                 other => other,
             };
-            let model = runner.model();
+            let model = runner.served_model();
             let mut entry = TierTried {
                 tier: *tier,
                 model_id: model.as_ref().map(|m| m.id.clone()),
                 revision: model.as_ref().map(|m| m.revision.clone()),
-                host: runner.host(),
+                host: runner.served_host(),
                 confidence: None,
                 latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 verdict: Verdict::Abstained,

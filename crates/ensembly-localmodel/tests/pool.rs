@@ -319,14 +319,20 @@ impl TierRunner for PoolRunner {
     fn tier(&self) -> Tier {
         Tier::LocalLight
     }
-    fn model(&self) -> Option<ModelRef> {
+    fn model(&self) -> Option<&ModelRef> {
+        None
+    }
+    fn host(&self) -> Option<&str> {
+        None
+    }
+    fn served_model(&self) -> Option<ModelRef> {
         self.served
             .lock()
             .expect("test lock")
             .as_ref()
             .map(|(m, _)| m.clone())
     }
-    fn host(&self) -> Option<String> {
+    fn served_host(&self) -> Option<String> {
         self.served
             .lock()
             .expect("test lock")

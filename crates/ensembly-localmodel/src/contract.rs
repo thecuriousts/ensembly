@@ -135,11 +135,19 @@ pub enum TierResult {
 pub trait TierRunner {
     /// Which rung this is.
     fn tier(&self) -> Tier;
-    /// The pinned model that served the last `run`, if any. The code tier has none.
-    /// Read after `run`, so a runner that fell back to another host names that host's model.
-    fn model(&self) -> Option<ModelRef>;
-    /// Host alias that served the last `run`, if any.
-    fn host(&self) -> Option<String>;
+    /// The pinned model, if any. The code tier has none.
+    fn model(&self) -> Option<&ModelRef>;
+    /// Host alias the model runs on, if any.
+    fn host(&self) -> Option<&str>;
+    /// The model that served the last `run`. Defaults to [`TierRunner::model`]; a runner
+    /// that can fall back to another host overrides it, so the answer names that host's model.
+    fn served_model(&self) -> Option<ModelRef> {
+        self.model().cloned()
+    }
+    /// The host alias that served the last `run`. Defaults to [`TierRunner::host`].
+    fn served_host(&self) -> Option<String> {
+        self.host().map(str::to_owned)
+    }
     /// Run the tier on a request.
     fn run(&self, request: &Request) -> TierResult;
 }
