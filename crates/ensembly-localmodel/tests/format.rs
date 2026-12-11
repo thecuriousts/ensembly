@@ -142,7 +142,8 @@ fn the_header_is_checked_whatever_the_file_is_called() {
         let result = verify(format, name, &pickle);
         assert!(mismatch(&result), "{format} {name}: {result:?}");
     }
-    // A file that is not weights cannot pass as the declared format either.
+    // A file that is not weights cannot pass as the declared format unless the row says
+    // it is a text support file.
     assert!(mismatch(&verify(
         "gguf",
         "tokenizer.json",
@@ -169,4 +170,81 @@ fn a_changed_hash_is_still_reported_before_the_header() {
         registry.models()[0].verify(dir.path()),
         Err(Refusal::Changed { .. })
     ));
+}
+
+fn hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Verify a gguf weights file next to `side`, which the row declares as `kind`.
+fn verify_with_side(kind: Option<&str>, side: &[u8]) -> Result<(), Refusal> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let weights = gguf();
+    fs::write(dir.path().join("w.gguf"), &weights).expect("write");
+    fs::write(dir.path().join("tokenizer.json"), side).expect("write");
+    let kind = kind.map_or_else(String::new, |k| format!("kind = \"{k}\"\n"));
+    let text = format!(
+        "[[model]]\nmodel_ref = \"m1\"\nrepo = \"org/m\"\nrevision = \"{REV}\"\nformat = \"gguf\"\n\
+         [[model.file]]\npath = \"w.gguf\"\nsize_bytes = {}\nsha256 = \"{}\"\n\
+         [[model.file]]\npath = \"tokenizer.json\"\nsize_bytes = {}\nsha256 = \"{}\"\n{kind}",
+        weights.len(),
+        hex(&weights),
+        side.len(),
+        hex(side),
+    );
+    let registry = Registry::parse(&text).expect("fixture registry");
+    registry.models()[0].verify(dir.path())
+}
+
+#[test]
+fn a_text_support_file_next_to_the_weights_is_accepted() {
+    assert!(verify_with_side(Some("text"), b"{\"vocab\": [\"a\", \"b\"]}").is_ok());
+    assert!(verify_with_side(Some("text"), b"plain text vocab\nline two\n").is_ok());
+    assert!(
+        verify_with_side(Some("text"), b"").is_ok(),
+        "an empty text file is text"
+    );
+    assert!(
+        verify_with_side(None, b"{\"vocab\": []}").is_err(),
+        "without kind = text the file is weights and must look like gguf"
+    );
+}
+
+#[test]
+fn a_pickle_or_zip_named_tokenizer_json_is_still_refused() {
+    for side in [
+        b"\x80\x04\x95pickle payload".as_slice(),
+        b"\x80\x02]q\x00.".as_slice(),
+        b"PK\x03\x04zip archive".as_slice(),
+        b"PK\x05\x06".as_slice(),
+        b"\xff\xfe not utf-8".as_slice(),
+        b"text\x00with a nul".as_slice(),
+    ] {
+        let result = verify_with_side(Some("text"), side);
+        assert!(mismatch(&result), "{side:?}: {result:?}");
+    }
+}
+
+#[test]
+fn an_unknown_file_kind_is_refused_at_parse() {
+    let text = format!(
+        "[[model]]\nmodel_ref = \"m1\"\nrepo = \"org/m\"\nrevision = \"{REV}\"\nformat = \"gguf\"\n\
+         [[model.file]]\npath = \"w.gguf\"\nsize_bytes = 4\nsha256 = \"{}\"\nkind = \"binary\"\n",
+        "a".repeat(64)
+    );
+    assert!(Registry::parse(&text).is_err());
+}
+
+#[test]
+fn the_box_fixture_lists_tokenizer_and_config_as_text() {
+    let registry =
+        Registry::parse(include_str!("fixtures/box-manifest.toml")).expect("fixture registry");
+    let text = include_str!("fixtures/box-manifest.toml");
+    assert!(registry
+        .models()
+        .iter()
+        .any(|m| m.model_ref() == "box-minicpm5-2b"));
+    assert!(text.contains("path = \"tokenizer.json\""));
+    assert!(text.contains("path = \"config.json\""));
+    assert_eq!(text.matches("kind = \"text\"").count(), 2);
 }
