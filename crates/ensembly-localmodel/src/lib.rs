@@ -24,6 +24,7 @@
 mod contract;
 mod endpoint;
 mod error;
+mod http;
 mod ladder;
 mod log;
 mod manifest;
@@ -36,6 +37,7 @@ pub use contract::{
 };
 pub use endpoint::Endpoint;
 pub use error::Error;
+pub use http::{post_json, HttpError};
 pub use ladder::{Calibration, Ladder, Thresholds};
 pub use log::{Approval, ProvenanceLog};
 pub use manifest::{Audit, File, Format, Model, Scanner};
