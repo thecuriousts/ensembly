@@ -129,9 +129,29 @@ fn onnx_needs_a_protobuf_start() {
 }
 
 #[test]
-fn files_that_are_not_weights_are_not_header_checked() {
-    assert!(verify("gguf", "tokenizer.json", b"{\"not\":\"gguf\"}").is_ok());
-    assert!(verify("onnx", "vocab.txt", b"hello").is_ok());
+fn the_header_is_checked_whatever_the_file_is_called() {
+    let pickle = b"\x80\x04\x95pickle payload".to_vec();
+    for (format, name) in [
+        ("safetensors", "model"),
+        ("gguf", "model.dat"),
+        ("onnx", "model"),
+        ("gguf", "model.bin"),
+        ("safetensors", "weights"),
+        ("onnx", "m.pb"),
+    ] {
+        let result = verify(format, name, &pickle);
+        assert!(mismatch(&result), "{format} {name}: {result:?}");
+    }
+    // A file that is not weights cannot pass as the declared format either.
+    assert!(mismatch(&verify(
+        "gguf",
+        "tokenizer.json",
+        b"{\"not\":\"gguf\"}"
+    )));
+    // The real header passes under any name.
+    assert!(verify("gguf", "model", &gguf()).is_ok());
+    assert!(verify("safetensors", "model.dat", &safetensors(b"{}")).is_ok());
+    assert!(verify("onnx", "model", &onnx()).is_ok());
 }
 
 #[test]
