@@ -14,6 +14,8 @@ model_ref = "box-harrier-0.6b"
 repo = "microsoft/harrier-oss-v1-0.6b"
 revision = "f9b9dc8d367d443f2479d27aa5d8d2850c0774ee"
 format = "safetensors"
+# Fixture text: the real instruction comes from the model card when the row is filled.
+query_prefix = "Instruct: Given a job search query, retrieve relevant postings\nQuery: "
 [[model.file]]
 path = "model.safetensors"
 size_bytes = 1192133232

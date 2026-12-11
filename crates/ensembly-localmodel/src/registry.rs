@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -6,6 +7,9 @@ use crate::contract::{ModelRef, Tier};
 use crate::endpoint::Endpoint;
 use crate::manifest::{Model, RawModel};
 use crate::refusal::Refusal;
+
+/// The limit used when the document sets none.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Deserialize)]
 struct RawService {
@@ -20,6 +24,7 @@ struct RawService {
 
 #[derive(Debug, Deserialize)]
 struct Raw {
+    default_timeout_secs: Option<u64>,
     #[serde(default)]
     model: Vec<RawModel>,
     #[serde(default)]
@@ -78,6 +83,7 @@ impl Service {
 /// The manifest and the services, accepted whole or not at all.
 #[derive(Debug)]
 pub struct Registry {
+    timeout: Duration,
     models: Vec<Model>,
     services: Vec<Service>,
 }
@@ -98,6 +104,15 @@ impl Registry {
             .into_iter()
             .map(Model::check)
             .collect::<Result<Vec<_>, _>>()?;
+        let timeout = match raw.default_timeout_secs {
+            None => DEFAULT_TIMEOUT,
+            Some(secs @ 1..=600) => Duration::from_secs(secs),
+            Some(_) => {
+                return Err(Refusal::Parse(
+                    "default_timeout_secs must be between 1 and 600".to_owned(),
+                ))
+            }
+        };
         let mut seen = HashSet::new();
         for m in &models {
             if !seen.insert(m.model_ref()) {
@@ -131,7 +146,18 @@ impl Registry {
                 tier: s.tier,
             });
         }
-        Ok(Self { models, services })
+        Ok(Self {
+            timeout,
+            models,
+            services,
+        })
+    }
+
+    /// The one time limit for a client call, from `default_timeout_secs` at the top of the
+    /// document, or 20 s. There is no per-task limit yet.
+    #[must_use]
+    pub fn default_timeout(&self) -> Duration {
+        self.timeout
     }
 
     /// Every accepted model.

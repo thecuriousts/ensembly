@@ -91,6 +91,7 @@ pub(crate) struct RawModel {
     #[serde(default)]
     file: Vec<RawFile>,
     audit: Option<Audit>,
+    query_prefix: Option<String>,
 }
 
 /// One pinned file of a model.
@@ -131,6 +132,7 @@ pub struct Model {
     format: Format,
     files: Vec<File>,
     audit: Option<Audit>,
+    query_prefix: Option<String>,
 }
 
 /// A full commit id: exactly 40 lowercase hex characters. Nothing else is a pin.
@@ -197,6 +199,7 @@ impl Model {
             format,
             files,
             audit,
+            query_prefix: raw.query_prefix,
         })
     }
 
@@ -228,6 +231,13 @@ impl Model {
     #[must_use]
     pub fn files(&self) -> &[File] {
         &self.files
+    }
+
+    /// The instruction text an embedding model wants in front of a search query, never in
+    /// front of a document. It lives in the manifest row, not in code.
+    #[must_use]
+    pub fn query_prefix(&self) -> Option<&str> {
+        self.query_prefix.as_deref()
     }
 
     /// The recorded audit, present only for a format exception.
