@@ -92,6 +92,8 @@ See **Quickstart** above for `scripts/install.sh`. Developers hacking the kernel
 
 Optional **opportunity-finder** pack (application ledger / company audit CLI): [`crates/ensembly-opportunity-finder/README.md`](crates/ensembly-opportunity-finder/README.md) — enable with `cargo … -p ensembly-kernel --features opportunity-finder`.
 
+Optional **local-model layer** (call contract, code → local model → cloud-request ladder, append-only provenance log, no cloud keys): [`crates/ensembly-localmodel`](crates/ensembly-localmodel/src/lib.rs) — enable with `cargo … -p ensembly-kernel --features localmodel`. Off by default.
+
 ```bash
 cargo test -p ensembly-kernel
 cargo test -p ensembly-memory

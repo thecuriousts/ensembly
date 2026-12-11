@@ -8,6 +8,7 @@ members = [
     "crates/ensembly-memory",
     "crates/ensembly-agents",
     "crates/ensembly-schema",
+    "crates/ensembly-localmodel",
     "crates/evalbench-core",
     "crates/evalbench-cli",
     "crates/retrieval-bench",
