@@ -169,11 +169,12 @@ impl Ladder {
                 }
                 other => other,
             };
+            let model = runner.served_model();
             let mut entry = TierTried {
                 tier: *tier,
-                model_id: runner.model().map(|m| m.id.clone()),
-                revision: runner.model().map(|m| m.revision.clone()),
-                host: runner.host().map(str::to_owned),
+                model_id: model.as_ref().map(|m| m.id.clone()),
+                revision: model.as_ref().map(|m| m.revision.clone()),
+                host: runner.served_host(),
                 confidence: None,
                 latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 verdict: Verdict::Abstained,
@@ -188,7 +189,7 @@ impl Ladder {
                             tier: *tier,
                             value,
                             confidence,
-                            model: runner.model().cloned(),
+                            model,
                         });
                     }
                 }

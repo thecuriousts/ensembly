@@ -21,6 +21,7 @@
 //! This crate is optional. `ensembly-kernel` pulls it in only with its
 //! `localmodel` feature, which is off by default.
 
+mod breaker;
 mod contract;
 mod endpoint;
 mod error;
@@ -28,6 +29,7 @@ mod http;
 mod ladder;
 mod log;
 mod manifest;
+mod pool;
 mod refusal;
 mod registry;
 
@@ -41,5 +43,6 @@ pub use http::{post_json, HttpError};
 pub use ladder::{Calibration, Ladder, Thresholds};
 pub use log::{Approval, ProvenanceLog};
 pub use manifest::{Audit, File, Format, Model, Scanner};
+pub use pool::{Pool, Served};
 pub use refusal::Refusal;
 pub use registry::{Registry, Service};

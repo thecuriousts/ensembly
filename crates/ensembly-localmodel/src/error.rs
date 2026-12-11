@@ -16,6 +16,9 @@ pub enum Error {
     /// An approval named a call that is not awaiting one.
     #[error("no call with that id is awaiting approval")]
     NotAwaitingApproval,
+    /// No service for the capability is healthy and allowed to run.
+    #[error("no_healthy_service")]
+    NoHealthyService,
     /// The provenance log could not be opened or appended to. No answer is returned.
     #[error("provenance log: {0}")]
     Log(#[from] std::io::Error),

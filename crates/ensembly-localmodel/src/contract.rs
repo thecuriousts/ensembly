@@ -139,6 +139,15 @@ pub trait TierRunner {
     fn model(&self) -> Option<&ModelRef>;
     /// Host alias the model runs on, if any.
     fn host(&self) -> Option<&str>;
+    /// The model that served the last `run`. Defaults to [`TierRunner::model`]; a runner
+    /// that can fall back to another host overrides it, so the answer names that host's model.
+    fn served_model(&self) -> Option<ModelRef> {
+        self.model().cloned()
+    }
+    /// The host alias that served the last `run`. Defaults to [`TierRunner::host`].
+    fn served_host(&self) -> Option<String> {
+        self.host().map(str::to_owned)
+    }
     /// Run the tier on a request.
     fn run(&self, request: &Request) -> TierResult;
 }
