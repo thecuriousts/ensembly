@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{FakeServer, Reply};
 use ensembly_localmodel::{Endpoint, HttpError};
@@ -102,6 +102,15 @@ fn timeout_becomes_tier_failure_not_panic() {
 
     assert!(matches!(result, Err(HttpError::Timeout)));
     assert_eq!(result.unwrap_err().code(), "timeout");
+    let started = Instant::now();
+    let again =
+        ensembly_localmodel::post_json(&endpoint, "/x", &json!({}), Duration::from_millis(150));
+    let took = started.elapsed();
+    assert!(matches!(again, Err(HttpError::Timeout)));
+    assert!(
+        took < Duration::from_millis(600),
+        "the 150 ms limit must end the call, not the server's 800 ms delay: {took:?}"
+    );
 }
 
 #[test]
@@ -113,4 +122,20 @@ fn a_reply_over_the_size_cap_is_refused() {
         ensembly_localmodel::post_json(&endpoint, "/x", &json!({}), Duration::from_secs(10));
 
     assert!(matches!(result, Err(HttpError::TooLarge)), "{result:?}");
+}
+
+#[test]
+fn a_path_with_a_space_or_line_break_is_refused_before_sending() {
+    let server = FakeServer::start(|_| Reply::ok("{}"));
+    let endpoint = Endpoint::parse(&server.endpoint()).expect("fixture");
+
+    for path in ["/x\r\nX-Forged: 1", "/x\n", "/a b", "/x\ty", "/caf\u{e9}"] {
+        let result = ensembly_localmodel::post_json(&endpoint, path, &json!({}), TIMEOUT);
+        assert!(
+            matches!(result, Err(HttpError::BadPath)),
+            "{path:?}: {result:?}"
+        );
+    }
+    assert!(server.seen().is_empty(), "nothing was sent");
+    assert!(ensembly_localmodel::post_json(&endpoint, "/ok?a=1", &json!({}), TIMEOUT).is_ok());
 }
