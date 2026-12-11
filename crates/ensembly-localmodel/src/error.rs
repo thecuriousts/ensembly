@@ -13,6 +13,9 @@ pub enum Error {
     /// The cloud rung is the caller's; the layer has no runner for it.
     #[error("the cloud tier is not runnable by the layer")]
     CloudNotRunnable,
+    /// An approval named a call that is not awaiting one.
+    #[error("no call with that id is awaiting approval")]
+    NotAwaitingApproval,
     /// The provenance log could not be opened or appended to. No answer is returned.
     #[error("provenance log: {0}")]
     Log(#[from] std::io::Error),

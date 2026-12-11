@@ -10,12 +10,23 @@ use crate::contract::{
 use crate::error::Error;
 use crate::log::{now, Approver, CallLine, CloudState, ProvenanceLog, TierTried, Verdict};
 
+/// Whether the thresholds have been calibrated on labelled data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Calibration {
+    /// Calibrated: a local tier at or above its threshold decides.
+    Calibrated,
+    /// Starting values only: local tiers still run and are logged, but decide nothing.
+    Uncalibrated,
+}
+
 /// Confidence a local tier must reach to decide. The code tier always needs 1.0.
 #[derive(Debug, Clone, Copy)]
 pub struct Thresholds {
     version: u32,
     local_light: f64,
     local_heavy: f64,
+    calibration: Calibration,
 }
 
 impl Thresholds {
@@ -24,13 +35,19 @@ impl Thresholds {
     /// # Errors
     ///
     /// Returns [`Error::Thresholds`] unless both values are numbers from 0 to 1.
-    pub fn new(version: u32, local_light: f64, local_heavy: f64) -> Result<Self, Error> {
+    pub fn new(
+        version: u32,
+        local_light: f64,
+        local_heavy: f64,
+        calibration: Calibration,
+    ) -> Result<Self, Error> {
         let ok = |v: f64| (0.0..=1.0).contains(&v);
         if ok(local_light) && ok(local_heavy) {
             Ok(Self {
                 version,
                 local_light,
                 local_heavy,
+                calibration,
             })
         } else {
             Err(Error::Thresholds)
@@ -42,6 +59,17 @@ impl Thresholds {
             Tier::LocalLight => self.local_light,
             Tier::LocalHeavy => self.local_heavy,
             Tier::Code | Tier::Cloud => 1.0,
+        }
+    }
+
+    /// Does an answer at `confidence` from `tier` decide the call, shadow, or fall short?
+    fn judge(&self, tier: Tier, confidence: f64) -> Verdict {
+        if confidence < self.minimum(tier) {
+            Verdict::BelowThreshold
+        } else if tier != Tier::Code && self.calibration == Calibration::Uncalibrated {
+            Verdict::Shadow
+        } else {
+            Verdict::Decided
         }
     }
 }
@@ -119,6 +147,7 @@ impl Ladder {
             outcome: answer.outcome,
             cloud,
             thresholds_ver: self.thresholds.version,
+            thresholds_calibrated: self.thresholds.calibration == Calibration::Calibrated,
             error: if decided_by.is_some() {
                 None
             } else {
@@ -153,16 +182,14 @@ impl Ladder {
                 TierResult::Answered { value, confidence } => {
                     entry.confidence = Some(confidence);
                     trial.best = trial.best.max(confidence);
-                    if confidence >= self.thresholds.minimum(*tier) {
-                        entry.verdict = Verdict::Decided;
+                    entry.verdict = self.thresholds.judge(*tier, confidence);
+                    if matches!(entry.verdict, Verdict::Decided) {
                         trial.decision = Some(Decision {
                             tier: *tier,
                             value,
                             confidence,
                             model: runner.model().cloned(),
                         });
-                    } else {
-                        entry.verdict = Verdict::BelowThreshold;
                     }
                 }
                 TierResult::Abstain => {}
@@ -210,6 +237,7 @@ fn settle(request: &Request, trial: &Trial) -> (Answer, CloudState) {
     };
     let mut cloud = CloudState {
         requested: false,
+        approval: None,
         approved_by: None,
     };
     if request.effect == Effect::Irreversible {
@@ -221,17 +249,26 @@ fn settle(request: &Request, trial: &Trial) -> (Answer, CloudState) {
         answer.confidence = d.confidence;
         answer.tier = Some(d.tier);
         answer.model.clone_from(&d.model);
-    } else if request.cloud != CloudPolicy::Never {
-        answer.outcome = Outcome::CloudRequested;
+        return (answer, cloud);
+    }
+    match request.cloud {
+        CloudPolicy::Never => {}
+        CloudPolicy::AskEach => {
+            answer.outcome = Outcome::AwaitingApproval;
+            cloud.approval = Some("pending");
+        }
+        CloudPolicy::KeepExisting => {
+            answer.outcome = Outcome::CloudRequested;
+            cloud.requested = true;
+            cloud.approved_by = Some(Approver::ExistingPath);
+        }
+    }
+    if answer.outcome != Outcome::NeedsHuman {
         answer.tier = Some(Tier::Cloud);
         answer.escalation = Some(Escalation {
             from_tier: trial.tried.last().map_or(Tier::Code, |t| t.tier),
             to_tier: Tier::Cloud,
         });
-        cloud.requested = true;
-        if request.cloud == CloudPolicy::Allowed {
-            cloud.approved_by = Some(Approver::Policy);
-        }
     }
     (answer, cloud)
 }

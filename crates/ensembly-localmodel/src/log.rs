@@ -4,19 +4,28 @@ use std::path::{Path, PathBuf};
 
 use chrono::SecondsFormat;
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::contract::{InputRef, ModelRef, Outcome, Task, Tier};
 use crate::error::Error;
 
-/// Who said yes to a cloud call.
+/// A human's answer to a pending cloud request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
-pub enum Approver {
-    /// The per-task policy allowed it.
-    Policy,
-    /// A human approved this call.
+pub enum Approval {
+    /// Yes, for this one `call_id`.
+    Yes,
+    /// No.
+    No,
+}
+
+/// Who or what allowed a cloud call.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Approver {
     Human,
+    ExistingPath,
 }
 
 /// How a tier's turn ended.
@@ -24,6 +33,8 @@ pub enum Approver {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Verdict {
     Decided,
+    /// Answered at or above the threshold, but thresholds are not calibrated, so it decides nothing.
+    Shadow,
     BelowThreshold,
     Abstained,
     Failed,
@@ -43,6 +54,8 @@ pub(crate) struct TierTried {
 #[derive(Debug, Serialize)]
 pub(crate) struct CloudState {
     pub(crate) requested: bool,
+    /// `"pending"` while a human yes is awaited; the yes or no is a later line.
+    pub(crate) approval: Option<&'static str>,
     pub(crate) approved_by: Option<Approver>,
 }
 
@@ -59,7 +72,22 @@ pub(crate) struct CallLine<'a> {
     pub(crate) outcome: Outcome,
     pub(crate) cloud: CloudState,
     pub(crate) thresholds_ver: u32,
+    pub(crate) thresholds_calibrated: bool,
     pub(crate) error: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct ApprovalLine<'a> {
+    approval_ref: &'a str,
+    ts: String,
+    approval: Approval,
+    approved_by: Approver,
+}
+
+#[derive(Debug, Serialize)]
+struct CloudRequestedLine<'a> {
+    call_id: &'a str,
+    ts: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -69,13 +97,14 @@ struct CloudResultLine<'a> {
     model_id: &'a str,
     revision: &'a str,
     cost_micro_usd: u64,
-    approved_by: Approver,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 enum Line<'a> {
     Call(CallLine<'a>),
+    Approval(ApprovalLine<'a>),
+    CloudRequested(CloudRequestedLine<'a>),
     CloudResult(CloudResultLine<'a>),
 }
 
@@ -85,8 +114,8 @@ pub(crate) fn now() -> String {
 
 /// Append-only call log, one JSON object per line.
 ///
-/// The type has no way to read back, rewrite or delete a line: the file is only
-/// ever opened in append mode.
+/// The file is only ever opened in append mode, and no method rewrites or deletes a
+/// line. A human's yes or no is a new line that names the call it answers.
 #[derive(Debug)]
 pub struct ProvenanceLog {
     path: PathBuf,
@@ -122,8 +151,70 @@ impl ProvenanceLog {
         self.append(&Line::Call(line))
     }
 
+    /// Every line, parsed, in file order.
+    fn read(&self) -> Result<Vec<Value>, Error> {
+        fs::read_to_string(&self.path)?
+            .lines()
+            .map(|l| serde_json::from_str(l).map_err(Error::from))
+            .collect()
+    }
+
+    /// Append a human's yes or no for a call that is awaiting approval.
+    /// The call line is not changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotAwaitingApproval`] if `call_id` has no call line that
+    /// ended in `awaiting_approval`, and [`Error::Log`] if the line cannot be appended.
+    pub fn record_approval(&self, call_id: &str, approval: Approval) -> Result<(), Error> {
+        let awaiting = self.read()?.iter().any(|v| {
+            v["event"] == "call" && v["call_id"] == call_id && v["outcome"] == "awaiting_approval"
+        });
+        if !awaiting {
+            return Err(Error::NotAwaitingApproval);
+        }
+        self.append(&Line::Approval(ApprovalLine {
+            approval_ref: call_id,
+            ts: now(),
+            approval,
+            approved_by: Approver::Human,
+        }))
+    }
+
+    /// May the caller make its cloud call for `call_id` now?
+    ///
+    /// Returns [`Outcome::CloudRequested`], and appends a `cloud_requested` line, only
+    /// when a yes names this exact `call_id`, no `no` does, and the yes has not been
+    /// used before. Anything else, including no answer yet, is [`Outcome::NeedsHuman`]
+    /// and nothing is appended. A yes covers one call, once.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Log`] if the log cannot be read or appended.
+    pub fn cloud_after_approval(&self, call_id: &str) -> Result<Outcome, Error> {
+        let lines = self.read()?;
+        let named = |v: &Value, key: &str| v[key] == call_id;
+        let said = |word: &str| {
+            lines.iter().any(|v| {
+                v["event"] == "approval" && named(v, "approval_ref") && v["approval"] == word
+            })
+        };
+        let used = lines
+            .iter()
+            .any(|v| v["event"] == "cloud_requested" && named(v, "call_id"));
+        if said("yes") && !said("no") && !used {
+            self.append(&Line::CloudRequested(CloudRequestedLine {
+                call_id,
+                ts: now(),
+            }))?;
+            Ok(Outcome::CloudRequested)
+        } else {
+            Ok(Outcome::NeedsHuman)
+        }
+    }
+
     /// Append the result of a cloud call the caller made after a
-    /// [`Outcome::CloudRequested`] answer. The original call line is not changed.
+    /// [`Outcome::CloudRequested`] answer. The earlier lines are not changed.
     ///
     /// # Errors
     ///
@@ -133,7 +224,6 @@ impl ProvenanceLog {
         call_id: &str,
         model: &ModelRef,
         cost_micro_usd: u64,
-        approved_by: Approver,
     ) -> Result<(), Error> {
         self.append(&Line::CloudResult(CloudResultLine {
             call_id,
@@ -141,7 +231,6 @@ impl ProvenanceLog {
             model_id: &model.id,
             revision: &model.revision,
             cost_micro_usd,
-            approved_by,
         }))
     }
 }

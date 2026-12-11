@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use ensembly_localmodel::{
-    Approver, CloudPolicy, Effect, Error, Input, InputRef, Ladder, ModelRef, Outcome,
+    Approval, Calibration, CloudPolicy, Effect, Error, Input, InputRef, Ladder, ModelRef, Outcome,
     ProvenanceLog, Request, Task, Thresholds, Tier, TierResult, TierRunner,
 };
 use proptest::prelude::*;
@@ -24,10 +24,10 @@ impl Fake {
     fn boxed(tier: Tier, result: TierResult) -> (Box<dyn TierRunner>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let model = (tier != Tier::Code).then(|| ModelRef {
-            id: "minicpm5-2b".into(),
-            revision: "rev-fixture-1".into(),
+            id: "box-minicpm5-2b".into(),
+            revision: "8ad02b786ab81e33d465e1c80562640c55ab2877".into(),
         });
-        let host = (tier != Tier::Code).then(|| "mac-mini".to_string());
+        let host = (tier != Tier::Code).then(|| "box".to_string());
         let fake = Fake {
             tier,
             model,
@@ -78,8 +78,8 @@ fn request(effect: Effect, cloud: CloudPolicy) -> Request {
     }
 }
 
-fn thresholds() -> Thresholds {
-    Thresholds::new(1, 0.85, 0.85).expect("valid thresholds")
+fn thresholds(calibration: Calibration) -> Thresholds {
+    Thresholds::new(1, 0.85, 0.85, calibration).expect("valid thresholds")
 }
 
 fn log_path(dir: &Path) -> PathBuf {
@@ -87,8 +87,12 @@ fn log_path(dir: &Path) -> PathBuf {
 }
 
 fn ladder(dir: &Path, tiers: Vec<Box<dyn TierRunner>>) -> Ladder {
+    ladder_with(dir, tiers, Calibration::Calibrated)
+}
+
+fn ladder_with(dir: &Path, tiers: Vec<Box<dyn TierRunner>>, calibration: Calibration) -> Ladder {
     let log = ProvenanceLog::open(&log_path(dir)).expect("open log");
-    let mut ladder = Ladder::new(thresholds(), log);
+    let mut ladder = Ladder::new(thresholds(calibration), log);
     for tier in tiers {
         ladder = ladder.with_tier(tier).expect("register tier");
     }
@@ -111,7 +115,7 @@ fn code_decides_and_no_model_is_called() {
     let ladder = ladder(dir.path(), vec![code, light]);
 
     let answer = ladder
-        .decide(&request(Effect::Reversible, CloudPolicy::Allowed))
+        .decide(&request(Effect::Reversible, CloudPolicy::KeepExisting))
         .unwrap();
 
     assert_eq!(answer.outcome, Outcome::Decided);
@@ -141,17 +145,17 @@ fn code_below_full_confidence_is_no_decision() {
 }
 
 #[test]
-fn unsure_local_escalates_to_cloud_request() {
+fn unsure_local_asks_and_waits() {
     let dir = tempfile::tempdir().unwrap();
     let (light, _) = Fake::boxed(Tier::LocalLight, answered(0.5));
     let ladder = ladder(dir.path(), vec![light]);
 
     let answer = ladder
-        .decide(&request(Effect::Reversible, CloudPolicy::Allowed))
+        .decide(&request(Effect::Reversible, CloudPolicy::AskEach))
         .unwrap();
 
-    assert_eq!(answer.outcome, Outcome::CloudRequested);
-    assert_eq!(answer.tier, Some(Tier::Cloud));
+    assert_eq!(answer.outcome, Outcome::AwaitingApproval);
+    assert_ne!(answer.outcome, Outcome::CloudRequested);
     assert!(
         answer.value.is_none(),
         "an unsure answer is never passed on as a guess"
@@ -162,8 +166,28 @@ fn unsure_local_escalates_to_cloud_request() {
         (Tier::LocalLight, Tier::Cloud)
     );
     let log = lines(dir.path());
+    assert_eq!(log[0]["outcome"], "awaiting_approval");
+    assert_eq!(log[0]["cloud"]["approval"], "pending");
+    assert_eq!(log[0]["cloud"]["requested"], false);
+    assert_eq!(log[0]["call_id"], Value::String(answer.call_id));
+}
+
+#[test]
+fn keep_existing_requests_cloud_as_the_existing_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let (light, _) = Fake::boxed(Tier::LocalLight, answered(0.5));
+    let ladder = ladder(dir.path(), vec![light]);
+
+    let answer = ladder
+        .decide(&request(Effect::Reversible, CloudPolicy::KeepExisting))
+        .unwrap();
+
+    assert_eq!(answer.outcome, Outcome::CloudRequested);
+    assert_eq!(answer.tier, Some(Tier::Cloud));
+    let log = lines(dir.path());
     assert_eq!(log[0]["cloud"]["requested"], true);
-    assert_eq!(log[0]["cloud"]["approved_by"], "policy");
+    assert_eq!(log[0]["cloud"]["approved_by"], "existing_path");
+    assert_eq!(log[0]["cloud"]["approval"], Value::Null);
 }
 
 #[test]
@@ -181,20 +205,201 @@ fn cloud_never_ends_in_needs_human() {
     assert_eq!(lines(dir.path())[0]["cloud"]["requested"], false);
 }
 
-#[test]
-fn cloud_ask_is_requested_without_approval_yet() {
-    let dir = tempfile::tempdir().unwrap();
+/// A call that ends awaiting approval, with its ladder.
+fn awaiting(dir: &Path) -> (Ladder, String) {
     let (light, _) = Fake::boxed(Tier::LocalLight, TierResult::Abstain);
-    let ladder = ladder(dir.path(), vec![light]);
-
+    let ladder = ladder(dir, vec![light]);
     let answer = ladder
-        .decide(&request(Effect::Advisory, CloudPolicy::Ask))
+        .decide(&request(Effect::Reversible, CloudPolicy::AskEach))
+        .expect("decide");
+    assert_eq!(
+        answer.outcome,
+        Outcome::AwaitingApproval,
+        "fixture must end awaiting approval"
+    );
+    (ladder, answer.call_id)
+}
+
+#[test]
+fn yes_for_this_call_allows_cloud() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ladder, call_id) = awaiting(dir.path());
+    let before = fs::read(log_path(dir.path())).unwrap();
+
+    ladder
+        .log()
+        .record_approval(&call_id, Approval::Yes)
+        .unwrap();
+    let outcome = ladder.log().cloud_after_approval(&call_id).unwrap();
+
+    assert_eq!(outcome, Outcome::CloudRequested);
+    assert!(fs::read(log_path(dir.path())).unwrap().starts_with(&before));
+    let log = lines(dir.path());
+    assert_eq!(log[1]["event"], "approval");
+    assert_eq!(log[1]["approval_ref"], Value::String(call_id.clone()));
+    assert_eq!(log[1]["approval"], "yes");
+    assert_eq!(log[1]["approved_by"], "human");
+    assert_eq!(log[2]["event"], "cloud_requested");
+    assert_eq!(log[2]["call_id"], Value::String(call_id));
+}
+
+#[test]
+fn no_or_no_answer_goes_to_human() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ladder, no_call) = awaiting(dir.path());
+    let silent_call = ladder
+        .decide(&request(Effect::Reversible, CloudPolicy::AskEach))
+        .unwrap()
+        .call_id;
+
+    ladder
+        .log()
+        .record_approval(&no_call, Approval::No)
         .unwrap();
 
-    assert_eq!(answer.outcome, Outcome::CloudRequested);
+    assert_eq!(
+        ladder.log().cloud_after_approval(&no_call).unwrap(),
+        Outcome::NeedsHuman
+    );
+    assert_eq!(
+        ladder.log().cloud_after_approval(&silent_call).unwrap(),
+        Outcome::NeedsHuman,
+        "no answer is not a yes"
+    );
+    assert!(lines(dir.path())
+        .iter()
+        .all(|l| l["event"] != "cloud_requested"));
+}
+
+#[test]
+fn a_no_is_final_even_if_a_yes_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ladder, call_id) = awaiting(dir.path());
+
+    ladder
+        .log()
+        .record_approval(&call_id, Approval::No)
+        .unwrap();
+    ladder
+        .log()
+        .record_approval(&call_id, Approval::Yes)
+        .unwrap();
+
+    assert_eq!(
+        ladder.log().cloud_after_approval(&call_id).unwrap(),
+        Outcome::NeedsHuman
+    );
+}
+
+#[test]
+fn yes_for_another_call_does_not_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ladder, first) = awaiting(dir.path());
+    let second = ladder
+        .decide(&request(Effect::Reversible, CloudPolicy::AskEach))
+        .unwrap()
+        .call_id;
+
+    ladder.log().record_approval(&first, Approval::Yes).unwrap();
+
+    assert_eq!(
+        ladder.log().cloud_after_approval(&second).unwrap(),
+        Outcome::NeedsHuman
+    );
+    assert_eq!(
+        ladder.log().cloud_after_approval(&first).unwrap(),
+        Outcome::CloudRequested
+    );
+}
+
+#[test]
+fn a_single_yes_does_not_carry_over_to_a_second_call_or_a_second_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ladder, first) = awaiting(dir.path());
+    ladder.log().record_approval(&first, Approval::Yes).unwrap();
+    assert_eq!(
+        ladder.log().cloud_after_approval(&first).unwrap(),
+        Outcome::CloudRequested
+    );
+
+    let second = ladder
+        .decide(&request(Effect::Reversible, CloudPolicy::AskEach))
+        .unwrap();
+
+    assert_eq!(
+        second.outcome,
+        Outcome::AwaitingApproval,
+        "the next call asks again"
+    );
+    assert_eq!(
+        ladder.log().cloud_after_approval(&second.call_id).unwrap(),
+        Outcome::NeedsHuman
+    );
+    assert_eq!(
+        ladder.log().cloud_after_approval(&first).unwrap(),
+        Outcome::NeedsHuman,
+        "the same yes is not used twice"
+    );
+}
+
+#[test]
+fn approval_for_a_call_that_is_not_awaiting_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, _) = Fake::boxed(Tier::Code, answered(1.0));
+    let ladder = ladder(dir.path(), vec![code]);
+    let decided = ladder
+        .decide(&request(Effect::Reversible, CloudPolicy::AskEach))
+        .unwrap();
+
+    assert!(matches!(
+        ladder
+            .log()
+            .record_approval(&decided.call_id, Approval::Yes),
+        Err(Error::NotAwaitingApproval)
+    ));
+    assert!(matches!(
+        ladder.log().record_approval("no-such-call", Approval::Yes),
+        Err(Error::NotAwaitingApproval)
+    ));
+    assert_eq!(lines(dir.path()).len(), 1, "nothing was appended");
+}
+
+#[test]
+fn uncalibrated_thresholds_are_not_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let (light, light_calls) = Fake::boxed(Tier::LocalLight, answered(0.99));
+    let ladder = ladder_with(dir.path(), vec![light], Calibration::Uncalibrated);
+
+    let answer = ladder
+        .decide(&request(Effect::Reversible, CloudPolicy::AskEach))
+        .unwrap();
+
+    assert_eq!(light_calls.load(Ordering::SeqCst), 1, "tier 1 still runs");
+    assert_eq!(
+        answer.outcome,
+        Outcome::AwaitingApproval,
+        "but it decides nothing"
+    );
+    assert!(answer.value.is_none());
     let log = lines(dir.path());
-    assert_eq!(log[0]["cloud"]["requested"], true);
-    assert_eq!(log[0]["cloud"]["approved_by"], Value::Null);
+    assert_eq!(log[0]["tiers_tried"][0]["verdict"], "shadow");
+    assert_eq!(log[0]["tiers_tried"][0]["confidence"], 0.99);
+    assert_eq!(log[0]["thresholds_calibrated"], false);
+    assert_eq!(log[0]["decided_by"], Value::Null);
+}
+
+#[test]
+fn uncalibrated_thresholds_still_let_code_decide() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, _) = Fake::boxed(Tier::Code, answered(1.0));
+    let ladder = ladder_with(dir.path(), vec![code], Calibration::Uncalibrated);
+
+    let answer = ladder
+        .decide(&request(Effect::Reversible, CloudPolicy::Never))
+        .unwrap();
+
+    assert_eq!(answer.outcome, Outcome::Decided);
+    assert_eq!(answer.tier, Some(Tier::Code));
 }
 
 #[test]
@@ -204,7 +409,7 @@ fn irreversible_is_always_human() {
     let ladder = ladder(dir.path(), vec![code]);
 
     let answer = ladder
-        .decide(&request(Effect::Irreversible, CloudPolicy::Allowed))
+        .decide(&request(Effect::Irreversible, CloudPolicy::KeepExisting))
         .unwrap();
 
     assert_eq!(answer.outcome, Outcome::NeedsHuman);
@@ -213,13 +418,13 @@ fn irreversible_is_always_human() {
 }
 
 #[test]
-fn irreversible_never_asks_cloud() {
+fn irreversible_never_asks_cloud_or_approval() {
     let dir = tempfile::tempdir().unwrap();
     let (light, _) = Fake::boxed(Tier::LocalLight, answered(0.1));
     let ladder = ladder(dir.path(), vec![light]);
 
     let answer = ladder
-        .decide(&request(Effect::Irreversible, CloudPolicy::Allowed))
+        .decide(&request(Effect::Irreversible, CloudPolicy::KeepExisting))
         .unwrap();
 
     assert_eq!(answer.outcome, Outcome::NeedsHuman);
@@ -286,14 +491,21 @@ fn answer_names_the_deciding_tier_and_model() {
     let model = answer.model.expect("model named");
     assert_eq!(
         (model.id.as_str(), model.revision.as_str()),
-        ("minicpm5-2b", "rev-fixture-1")
+        (
+            "box-minicpm5-2b",
+            "8ad02b786ab81e33d465e1c80562640c55ab2877"
+        )
     );
     let log = lines(dir.path());
     assert_eq!(log[0]["decided_by"], "local_light");
-    assert_eq!(log[0]["tiers_tried"][0]["model_id"], "minicpm5-2b");
-    assert_eq!(log[0]["tiers_tried"][0]["revision"], "rev-fixture-1");
-    assert_eq!(log[0]["tiers_tried"][0]["host"], "mac-mini");
+    assert_eq!(log[0]["tiers_tried"][0]["model_id"], "box-minicpm5-2b");
+    assert_eq!(
+        log[0]["tiers_tried"][0]["revision"],
+        "8ad02b786ab81e33d465e1c80562640c55ab2877"
+    );
+    assert_eq!(log[0]["tiers_tried"][0]["host"], "box");
     assert_eq!(log[0]["thresholds_ver"], 1);
+    assert_eq!(log[0]["thresholds_calibrated"], true);
 }
 
 #[test]
@@ -355,7 +567,7 @@ fn record_cloud_appends_a_line_and_leaves_the_call_line_alone() {
     let (light, _) = Fake::boxed(Tier::LocalLight, answered(0.1));
     let ladder = ladder(dir.path(), vec![light]);
     let answer = ladder
-        .decide(&request(Effect::Reversible, CloudPolicy::Allowed))
+        .decide(&request(Effect::Reversible, CloudPolicy::KeepExisting))
         .unwrap();
     let before = fs::read(log_path(dir.path())).unwrap();
 
@@ -365,7 +577,7 @@ fn record_cloud_appends_a_line_and_leaves_the_call_line_alone() {
     };
     ladder
         .log()
-        .record_cloud(&answer.call_id, &cloud_model, 1200, Approver::Policy)
+        .record_cloud(&answer.call_id, &cloud_model, 1200)
         .unwrap();
 
     let after = fs::read(log_path(dir.path())).unwrap();
@@ -396,7 +608,7 @@ fn a_call_that_cannot_be_logged_returns_no_answer() {
 fn bad_thresholds_are_refused() {
     for (light, heavy) in [(1.5, 0.5), (0.5, -0.1), (f64::NAN, 0.5)] {
         assert!(matches!(
-            Thresholds::new(1, light, heavy),
+            Thresholds::new(1, light, heavy, Calibration::Calibrated),
             Err(Error::Thresholds)
         ));
     }
@@ -410,14 +622,16 @@ fn duplicate_and_cloud_tiers_are_refused() {
     let (b, _) = Fake::boxed(Tier::LocalLight, TierResult::Abstain);
     let (cloud, _) = Fake::boxed(Tier::Cloud, TierResult::Abstain);
 
-    let ladder = Ladder::new(thresholds(), log).with_tier(a).unwrap();
+    let ladder = Ladder::new(thresholds(Calibration::Calibrated), log)
+        .with_tier(a)
+        .unwrap();
     assert!(matches!(
         ladder.with_tier(b),
         Err(Error::DuplicateTier(Tier::LocalLight))
     ));
     let log = ProvenanceLog::open(&log_path(dir.path())).unwrap();
     assert!(matches!(
-        Ladder::new(thresholds(), log).with_tier(cloud),
+        Ladder::new(thresholds(Calibration::Calibrated), log).with_tier(cloud),
         Err(Error::CloudNotRunnable)
     ));
 }
@@ -425,21 +639,25 @@ fn duplicate_and_cloud_tiers_are_refused() {
 #[derive(Debug, Clone)]
 enum Step {
     Call { cloud: u8 },
+    Approve { yes: bool },
+    UseApproval,
     Cloud,
 }
 
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         (0u8..3).prop_map(|cloud| Step::Call { cloud }),
+        any::<bool>().prop_map(|yes| Step::Approve { yes }),
+        Just(Step::UseApproval),
         Just(Step::Cloud),
     ]
 }
 
 proptest! {
-    /// Whatever sequence of calls and cloud records runs, each step adds exactly
-    /// one line and the file only ever grows by appending.
+    /// Whatever mix of calls, approvals, grants and cloud records runs, the file
+    /// only ever grows by appending, and every call adds exactly one line.
     #[test]
-    fn log_only_grows_by_appending(steps in proptest::collection::vec(step(), 1..12)) {
+    fn log_only_grows_by_appending(steps in proptest::collection::vec(step(), 1..14)) {
         let dir = tempfile::tempdir().unwrap();
         let (light, _) = Fake::boxed(Tier::LocalLight, answered(0.5));
         let ladder = ladder(dir.path(), vec![light]);
@@ -449,22 +667,31 @@ proptest! {
         let mut last_call = String::new();
 
         for step in steps {
+            let is_call = matches!(step, Step::Call { .. });
             match step {
                 Step::Call { cloud } => {
-                    let policy = [CloudPolicy::Allowed, CloudPolicy::Ask, CloudPolicy::Never][usize::from(cloud)];
-                    let answer = ladder
-                        .decide(&request(Effect::Reversible, policy))
-                        .unwrap();
-                    last_call = answer.call_id;
+                    let policy = [CloudPolicy::AskEach, CloudPolicy::KeepExisting, CloudPolicy::Never][usize::from(cloud)];
+                    last_call = ladder.decide(&request(Effect::Reversible, policy)).unwrap().call_id;
+                }
+                Step::Approve { yes } => {
+                    let approval = if yes { Approval::Yes } else { Approval::No };
+                    // Refused when the last call is not awaiting one: that appends nothing.
+                    let _refused_or_appended = ladder.log().record_approval(&last_call, approval);
+                }
+                Step::UseApproval => {
+                    ladder.log().cloud_after_approval(&last_call).unwrap();
                 }
                 Step::Cloud => {
-                    ladder.log().record_cloud(&last_call, &model, 1, Approver::Human).unwrap();
+                    ladder.log().record_cloud(&last_call, &model, 1).unwrap();
                 }
             }
             let now = fs::read(log_path(dir.path())).unwrap();
             prop_assert!(now.starts_with(&previous), "earlier bytes changed");
             let count = now.split(|b| *b == b'\n').count() - 1;
-            prop_assert_eq!(count, previous_lines + 1);
+            if is_call {
+                prop_assert_eq!(count, previous_lines + 1);
+            }
+            prop_assert!(count >= previous_lines, "a line disappeared");
             previous = now;
             previous_lines = count;
         }

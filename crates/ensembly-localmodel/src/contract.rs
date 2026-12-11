@@ -32,14 +32,15 @@ pub enum Effect {
     Irreversible,
 }
 
-/// Whether the caller may go to a cloud model, set per task from config.
+/// What happens when the tiers below the cloud rung cannot decide, set per task from config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CloudPolicy {
-    /// Allowed, with a log line.
-    Allowed,
-    /// Needs a human yes for each call.
-    Ask,
+    /// Ask a human for a yes on each call. Without a yes the call ends with a human.
+    AskEach,
+    /// The task's existing cloud path stays as it is: the caller may use it, and the
+    /// log records `existing_path`. No new yes is needed.
+    KeepExisting,
     /// Never.
     Never,
 }
@@ -151,7 +152,10 @@ pub enum Outcome {
     Decided,
     /// A human must decide.
     NeedsHuman,
-    /// The caller may make a cloud call and must record it.
+    /// The cloud rung was reached under `AskEach`; a human yes for this `call_id` must
+    /// be logged before any cloud call.
+    AwaitingApproval,
+    /// The caller may make one cloud call and must record it.
     CloudRequested,
 }
 
