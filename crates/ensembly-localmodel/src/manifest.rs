@@ -78,6 +78,21 @@ pub(crate) struct RawFile {
     path: String,
     size_bytes: u64,
     sha256: String,
+    #[serde(default)]
+    kind: FileKind,
+}
+
+/// What a manifest file holds. The default is `weights`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum FileKind {
+    /// Model weights: the header must fit the declared format.
+    #[default]
+    Weights,
+    /// A support file such as a tokenizer or a config: UTF-8 JSON or plain text, never a
+    /// pickle or a zip. The name is not checked; the content is.
+    Text,
 }
 
 #[derive(Debug, Deserialize)]
@@ -100,6 +115,7 @@ pub struct File {
     path: String,
     size_bytes: u64,
     sha256: String,
+    kind: FileKind,
 }
 
 impl File {
@@ -174,6 +190,7 @@ impl Model {
                 path: f.path,
                 size_bytes: f.size_bytes,
                 sha256: f.sha256.to_ascii_lowercase(),
+                kind: f.kind,
             });
         }
         let format = match raw.format.to_ascii_lowercase().as_str() {
@@ -278,7 +295,11 @@ impl Model {
                     path: file.path.clone(),
                 });
             }
-            if !header_matches(self.format, &dir.join(&file.path), size) {
+            let fits = match file.kind {
+                FileKind::Weights => header_matches(self.format, &dir.join(&file.path), size),
+                FileKind::Text => is_plain_text(&dir.join(&file.path)),
+            };
+            if !fits {
                 return Err(Refusal::FormatMismatch {
                     path: file.path.clone(),
                 });
@@ -286,6 +307,19 @@ impl Model {
         }
         Ok(())
     }
+}
+
+/// Is the file at `path` UTF-8 JSON or plain text, and not a pickle or a zip?
+/// Pickle protocol 2 and later starts with 0x80 0x02..0x05; a zip starts with `PK`.
+fn is_plain_text(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let pickle = bytes.first() == Some(&0x80) && matches!(bytes.get(1), Some(2..=5));
+    let zip = bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"PK\x05\x06")
+        || bytes.starts_with(b"PK\x07\x08");
+    !pickle && !zip && std::str::from_utf8(&bytes).is_ok() && !bytes.contains(&0)
 }
 
 /// Does the start of the file at `path` fit `format`? `size` is its length in bytes.
