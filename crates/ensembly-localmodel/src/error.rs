@@ -16,15 +16,6 @@ pub enum Error {
     /// An approval named a call that is not awaiting one.
     #[error("no call with that id is awaiting approval")]
     NotAwaitingApproval,
-    /// A cloud result was recorded for a call with no usable yes.
-    #[error("no approval covers that call")]
-    NoApproval,
-    /// A result was recorded for a call that was not handed to the existing path.
-    #[error("no call with that id was handed to the existing path")]
-    NotExistingPath,
-    /// The call already has a result.
-    #[error("that call already has a recorded result")]
-    AlreadyRecorded,
     /// No service for the capability is healthy and allowed to run.
     #[error("no_healthy_service")]
     NoHealthyService,
