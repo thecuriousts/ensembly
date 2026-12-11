@@ -125,7 +125,37 @@ fn tailnet_forward_end_must_be_local() {
 
 #[test]
 fn refuses_empty_revision_or_sha() {
-    for revision in ["", "   ", "main", "master", "latest", "HEAD", "two words"] {
+    let upper = "A".repeat(40);
+    let non_hex = format!("{}g", "a".repeat(39));
+    let padded = format!(" {GOOD_REV}");
+    let short = &GOOD_REV[..7];
+    let one_short = &GOOD_REV[..39];
+    let one_long = format!("{GOOD_REV}0");
+    for revision in [
+        "",
+        "   ",
+        "main",
+        "master",
+        "latest",
+        "HEAD",
+        "two words",
+        "develop",
+        "dev",
+        "v1.0",
+        "refs/heads/main",
+        "origin/main",
+        "stable",
+        "release",
+        "HEAD~1",
+        "abc",
+        "1",
+        short,
+        one_short,
+        &one_long,
+        upper.as_str(),
+        non_hex.as_str(),
+        padded.as_str(),
+    ] {
         let result = Registry::parse(&doc(
             revision,
             "gguf",
@@ -138,6 +168,17 @@ fn refuses_empty_revision_or_sha() {
             "revision {revision:?}: {result:?}"
         );
     }
+    let ok = Registry::parse(&doc(
+        GOOD_REV,
+        "gguf",
+        GOOD_SHA,
+        "http://127.0.0.1:1/v1",
+        "",
+    ));
+    assert!(
+        ok.is_ok(),
+        "a full 40-hex commit id is the one valid pin: {ok:?}"
+    );
     for sha in ["", "abc", &"g".repeat(64), &"a".repeat(63), &"a".repeat(65)] {
         let result = Registry::parse(&doc(GOOD_REV, "gguf", sha, "http://127.0.0.1:1/v1", ""));
         assert!(

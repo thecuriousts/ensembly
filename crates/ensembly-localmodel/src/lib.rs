@@ -1,5 +1,6 @@
-//! Local-model layer, slice L0: the call contract, the tier ladder and an
-//! append-only provenance log.
+//! Local-model layer: the call contract, the tier ladder, an append-only
+//! provenance log (L0), and the registry and manifest that refuse anything not
+//! local, not pinned or in the wrong format (L1).
 //!
 //! A call tries plain code first, then a local model, and only then reaches the
 //! cloud rung. The layer never makes a cloud call and never holds a key. At the
@@ -11,18 +12,32 @@
 //! nothing. Every call appends one line of ids and hashes, never text, before any
 //! answer is returned.
 //!
+//! The registry accepts an endpoint only on `localhost`, `127.0.0.1` or `[::1]`;
+//! a service on another host is reached through a port forward that lands on a
+//! local port, and the registry stores that local end. A model needs a pinned
+//! revision and a sha256 for every file, and a format of safetensors, GGUF or
+//! ONNX unless it carries a recorded, hash-pinned audit.
+//!
 //! This crate is optional. `ensembly-kernel` pulls it in only with its
 //! `localmodel` feature, which is off by default.
 
 mod contract;
+mod endpoint;
 mod error;
 mod ladder;
 mod log;
+mod manifest;
+mod refusal;
+mod registry;
 
 pub use contract::{
     Answer, CloudPolicy, Effect, Escalation, Input, InputRef, ModelRef, Outcome, Request, Task,
     Tier, TierResult, TierRunner,
 };
+pub use endpoint::Endpoint;
 pub use error::Error;
 pub use ladder::{Calibration, Ladder, Thresholds};
 pub use log::{Approval, ProvenanceLog};
+pub use manifest::{Audit, File, Format, Model, Scanner};
+pub use refusal::Refusal;
+pub use registry::{Registry, Service};

@@ -133,16 +133,19 @@ pub struct Model {
     audit: Option<Audit>,
 }
 
-const FLOATING: [&str; 4] = ["main", "master", "latest", "head"];
+/// A full commit id: exactly 40 lowercase hex characters. Nothing else is a pin.
+fn is_commit_id(revision: &str) -> bool {
+    revision.len() == 40
+        && revision
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 impl Model {
     pub(crate) fn check(raw: RawModel) -> Result<Self, Refusal> {
         let model = raw.model_ref;
-        let revision = raw.revision.trim().to_owned();
-        if revision.is_empty()
-            || revision.contains(char::is_whitespace)
-            || FLOATING.iter().any(|f| revision.eq_ignore_ascii_case(f))
-        {
+        let revision = raw.revision;
+        if !is_commit_id(&revision) {
             return Err(Refusal::Revision { model });
         }
         if raw.file.is_empty() {
