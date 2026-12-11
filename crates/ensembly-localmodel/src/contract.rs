@@ -135,10 +135,11 @@ pub enum TierResult {
 pub trait TierRunner {
     /// Which rung this is.
     fn tier(&self) -> Tier;
-    /// The pinned model, if any. The code tier has none.
-    fn model(&self) -> Option<&ModelRef>;
-    /// Host alias the model runs on, if any.
-    fn host(&self) -> Option<&str>;
+    /// The pinned model that served the last `run`, if any. The code tier has none.
+    /// Read after `run`, so a runner that fell back to another host names that host's model.
+    fn model(&self) -> Option<ModelRef>;
+    /// Host alias that served the last `run`, if any.
+    fn host(&self) -> Option<String>;
     /// Run the tier on a request.
     fn run(&self, request: &Request) -> TierResult;
 }
