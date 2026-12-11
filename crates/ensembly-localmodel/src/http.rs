@@ -31,6 +31,10 @@ pub enum HttpError {
     /// The reply was larger than the limit.
     #[error("too_large")]
     TooLarge,
+    /// The request path holds a space, a control character or a non-ASCII byte, so it
+    /// could split or forge the request line. Nothing is sent.
+    #[error("bad_path")]
+    BadPath,
     /// An https endpoint: the client speaks plain http on loopback only.
     #[error("tls")]
     Tls,
@@ -47,6 +51,7 @@ impl HttpError {
             Self::Status(_) => "bad_status",
             Self::Malformed => "malformed",
             Self::TooLarge => "too_large",
+            Self::BadPath => "bad_path",
             Self::Tls => "tls",
         }
     }
@@ -83,6 +88,9 @@ fn exchange(
 ) -> Result<Vec<u8>, HttpError> {
     if endpoint.is_https() {
         return Err(HttpError::Tls);
+    }
+    if !target.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(HttpError::BadPath);
     }
     let ip = if endpoint.host() == "::1" {
         IpAddr::V6(Ipv6Addr::LOCALHOST)
