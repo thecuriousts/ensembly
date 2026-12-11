@@ -1,0 +1,54 @@
+name: localmodel
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: localmodel-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+# The local-model layer is optional: off by default, and held to the BeautifulRust
+# bar (no dead code, clippy -D warnings, no allow attributes, no unused dependencies).
+jobs:
+  localmodel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: no allow attributes for dead_code or unused
+        run: |
+          if grep -rnE '#!?\[(allow|expect)\([^]]*(dead_code|unused)' crates/ensembly-localmodel --include='*.rs'; then
+            echo "unused code is deleted, never silenced"
+            exit 1
+          fi
+      - uses: bnjbvr/cargo-machete@431e75731b681a69a4cfdeb1315b505778bb5c70 # v0.10.1
+        with:
+          args: crates/ensembly-localmodel crates/ensembly-kernel
+      - name: default kernel build does not include the layer
+        run: |
+          if cargo tree --locked -p ensembly-kernel | grep -q ensembly-localmodel; then
+            echo "ensembly-localmodel is in the default kernel build"
+            exit 1
+          fi
+      - name: clippy
+        run: |
+          cargo clippy --locked -p ensembly-localmodel --all-targets -- -D warnings
+          cargo clippy --locked -p ensembly-kernel --features localmodel --all-targets -- -D warnings
+      - name: test
+        run: |
+          cargo test --locked -p ensembly-localmodel
+          cargo build --locked -p ensembly-kernel --features localmodel
