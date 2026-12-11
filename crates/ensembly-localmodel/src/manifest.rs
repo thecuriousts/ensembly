@@ -246,7 +246,7 @@ impl Model {
     }
 
     /// Recompute each file's size and sha256 under `dir` and compare with the manifest,
-    /// then check that every weights file starts like the declared format: the GGUF magic,
+    /// then check that every file starts like the declared format, whatever it is called: the GGUF magic,
     /// a safetensors length and JSON header, or an ONNX protobuf start. A pickle renamed
     /// `.gguf` fails here. An audited exception is not header-checked.
     ///
@@ -254,7 +254,7 @@ impl Model {
     ///
     /// Returns [`Refusal::Unreadable`] if a file cannot be read,
     /// [`Refusal::Changed`] if its size or sha256 differs, and
-    /// [`Refusal::FormatMismatch`] if a weights file has the wrong header.
+    /// [`Refusal::FormatMismatch`] if a file has the wrong header.
     pub fn verify(&self, dir: &Path) -> Result<(), Refusal> {
         for file in &self.files {
             let unreadable = |_: io::Error| Refusal::Unreadable {
@@ -268,7 +268,7 @@ impl Model {
                     path: file.path.clone(),
                 });
             }
-            if is_weights(&file.path) && !header_matches(self.format, &dir.join(&file.path), size) {
+            if !header_matches(self.format, &dir.join(&file.path), size) {
                 return Err(Refusal::FormatMismatch {
                     path: file.path.clone(),
                 });
@@ -276,24 +276,6 @@ impl Model {
         }
         Ok(())
     }
-}
-
-/// Extensions of files that hold weights, whatever the row declares.
-fn is_weights(path: &str) -> bool {
-    Path::new(path).extension().is_some_and(|e| {
-        [
-            "gguf",
-            "safetensors",
-            "onnx",
-            "bin",
-            "pt",
-            "pth",
-            "ckpt",
-            "pkl",
-        ]
-        .iter()
-        .any(|w| e.eq_ignore_ascii_case(w))
-    })
 }
 
 /// Does the start of the file at `path` fit `format`? `size` is its length in bytes.
