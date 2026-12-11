@@ -10,7 +10,8 @@ use crate::refusal::Refusal;
 pub struct Endpoint {
     host: &'static str,
     port: u16,
-    text: String,
+    secure: bool,
+    path: String,
 }
 
 impl Endpoint {
@@ -79,7 +80,8 @@ impl Endpoint {
         Ok(Self {
             host,
             port,
-            text: url.to_owned(),
+            secure: scheme.eq_ignore_ascii_case("https"),
+            path: path.to_owned(),
         })
     }
 
@@ -95,9 +97,15 @@ impl Endpoint {
         self.port
     }
 
-    /// The accepted text, as written.
+    /// The base path, such as `/v1`, or empty.
     #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.text
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Whether the scheme is https. The client speaks plain http on loopback only.
+    #[must_use]
+    pub fn is_https(&self) -> bool {
+        self.secure
     }
 }
