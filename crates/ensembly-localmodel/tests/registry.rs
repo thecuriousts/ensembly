@@ -23,7 +23,7 @@ revision = "{revision}"
 format = "{format}"
 {extra}
 [[model.file]]
-path = "w.bin"
+path = "w.gguf"
 size_bytes = 4
 sha256 = "{sha}"
 
@@ -406,8 +406,8 @@ fn service_must_name_a_known_model_and_ids_are_unique() {
 #[test]
 fn verify_detects_a_changed_file() {
     let dir = tempfile::tempdir().unwrap();
-    let bytes = b"fixture weights".to_vec();
-    fs::write(dir.path().join("w.bin"), &bytes).unwrap();
+    let bytes = b"GGUF\x03\0\0\0fixture weights".to_vec();
+    fs::write(dir.path().join("w.gguf"), &bytes).unwrap();
     let sha = format!("{:x}", Sha256::digest(&bytes));
     let text = doc(GOOD_REV, "gguf", &sha, "http://127.0.0.1:1/v1", "")
         .replace("size_bytes = 4", &format!("size_bytes = {}", bytes.len()));
@@ -418,19 +418,19 @@ fn verify_detects_a_changed_file() {
 
     let mut flipped = bytes;
     flipped[0] ^= 1;
-    fs::write(dir.path().join("w.bin"), &flipped).unwrap();
+    fs::write(dir.path().join("w.gguf"), &flipped).unwrap();
     assert!(matches!(
         model.verify(dir.path()),
         Err(Refusal::Changed { .. })
     ));
 
-    fs::write(dir.path().join("w.bin"), b"short").unwrap();
+    fs::write(dir.path().join("w.gguf"), b"short").unwrap();
     assert!(
         matches!(model.verify(dir.path()), Err(Refusal::Changed { .. })),
         "size differs"
     );
 
-    fs::remove_file(dir.path().join("w.bin")).unwrap();
+    fs::remove_file(dir.path().join("w.gguf")).unwrap();
     assert!(matches!(
         model.verify(dir.path()),
         Err(Refusal::Unreadable { .. })

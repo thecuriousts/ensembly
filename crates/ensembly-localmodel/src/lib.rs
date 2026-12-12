@@ -42,7 +42,7 @@ pub use error::Error;
 pub use http::{post_json, HttpError};
 pub use ladder::{Calibration, Ladder, Thresholds};
 pub use log::{Approval, ExistingResult, ProvenanceLog};
-pub use manifest::{Audit, File, Format, Model, Scanner};
+pub use manifest::{Audit, File, FileKind, Format, Model, Scanner};
 pub use pool::{Pool, Served};
 pub use refusal::Refusal;
 pub use registry::{Registry, Service};

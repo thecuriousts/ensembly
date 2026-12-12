@@ -80,6 +80,12 @@ pub enum Refusal {
         /// The manifest path of the file.
         path: String,
     },
+    /// The file's header is not the declared format.
+    #[error("file {path:?} does not look like the declared format")]
+    FormatMismatch {
+        /// The manifest path of the file.
+        path: String,
+    },
     /// The file could not be read.
     #[error("file {path:?} could not be read")]
     Unreadable {
