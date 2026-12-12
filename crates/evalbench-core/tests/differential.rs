@@ -1,8 +1,7 @@
 //! Differential test, gap lists only: vendored Python reference vs Rust `gaps()` on
 //! every synthetic fixture. python3 missing is a loud failure (D14), not a skip.
-mod common;
-use common::*;
 use evalbench_core::check::gaps;
+use evalbench_test_support::*;
 use std::path::Path;
 use std::process::Command;
 

@@ -1,5 +1,4 @@
 //! Test helpers. Tests may do I/O; the crate itself does not.
-#![allow(dead_code)]
 
 use evalbench_core::check::{parse_pack, parse_posting, Pack, Posting};
 use evalbench_core::taskset::{FixtureFile, TaskSet};
@@ -7,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../evalbench-core/fixtures")
 }
 
 pub fn tasks_dir() -> PathBuf {

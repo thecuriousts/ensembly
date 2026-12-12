@@ -1,8 +1,7 @@
 //! Ported evalbench-python check cases (tests/test_evalbench.py) plus parity traps.
-mod common;
-use common::*;
 use evalbench_core::answer::check_answer;
 use evalbench_core::check::{evidenced, gaps, gaps_from_flags, parse_pack, Pack};
+use evalbench_test_support::*;
 
 const A_ALL: [&str; 4] = ["LLM evals", "Python", "RAG", "Observability"];
 

@@ -19,3 +19,6 @@ thiserror = "2"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[dev-dependencies]
+evalbench-test-support = { path = "../evalbench-test-support" }
