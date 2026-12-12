@@ -90,7 +90,7 @@ pub enum FileKind {
     /// Model weights: the header must fit the declared format.
     #[default]
     Weights,
-    /// A support file such as a tokenizer or a config: UTF-8 JSON or plain text, never a
+    /// A support file such as a tokenizer or a config: valid JSON, so never a
     /// pickle or a zip. The name is not checked; the content is.
     Text,
 }
@@ -287,7 +287,7 @@ impl Model {
             }
             let fits = match file.kind {
                 FileKind::Weights => header_matches(self.format, &dir.join(&file.path), size),
-                FileKind::Text => is_plain_text(&dir.join(&file.path)),
+                FileKind::Text => is_json(&dir.join(&file.path)),
             };
             if !fits {
                 return Err(Refusal::FormatMismatch {
@@ -299,17 +299,10 @@ impl Model {
     }
 }
 
-/// Is the file at `path` UTF-8 JSON or plain text, and not a pickle or a zip?
-/// Pickle protocol 2 and later starts with 0x80 0x02..0x05; a zip starts with `PK`.
-fn is_plain_text(path: &Path) -> bool {
-    let Ok(bytes) = fs::read(path) else {
-        return false;
-    };
-    let pickle = bytes.first() == Some(&0x80) && matches!(bytes.get(1), Some(2..=5));
-    let zip = bytes.starts_with(b"PK\x03\x04")
-        || bytes.starts_with(b"PK\x05\x06")
-        || bytes.starts_with(b"PK\x07\x08");
-    !pickle && !zip && std::str::from_utf8(&bytes).is_ok() && !bytes.contains(&0)
+/// Is the file at `path` valid JSON? That is the whole rule for a `text` file: a raw NUL,
+/// a pickle (any protocol) and a zip are all refused because none of them parses as JSON.
+fn is_json(path: &Path) -> bool {
+    fs::read(path).is_ok_and(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).is_ok())
 }
 
 /// Does the start of the file at `path` fit `format`? `size` is its length in bytes.
