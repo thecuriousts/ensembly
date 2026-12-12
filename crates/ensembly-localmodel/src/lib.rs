@@ -22,6 +22,7 @@
 //! `localmodel` feature, which is off by default.
 
 mod breaker;
+mod client;
 mod contract;
 mod endpoint;
 mod error;
@@ -33,6 +34,7 @@ mod pool;
 mod refusal;
 mod registry;
 
+pub use client::{chat_json, embed, rerank, EmbedKind};
 pub use contract::{
     Answer, CloudPolicy, Effect, Escalation, Input, InputRef, ModelRef, Outcome, Request, Task,
     Tier, TierResult, TierRunner,
