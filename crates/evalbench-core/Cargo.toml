@@ -17,5 +17,5 @@ sha2 = "0.10"
 hex = "0.4"
 thiserror = "2"
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+[lints]
+workspace = true

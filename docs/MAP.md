@@ -35,7 +35,7 @@ Only features with a **dogfood path** today.
 | **Reflect** | `runtime reflect [--json]` | Coherence + skills + goals over episodic memory |
 | **Turn / rank** | `ensembly turn [--fixture]` | FocusPlan from critical path |
 | **Digital-flow** | `ensembly digital-flow cycle` | bill_pay dry-run through HITL gate |
-| **Backup / restore** | `backup`, `restore-dry-run`, `restore-apply` | Sealed T2 pack |
+| **Backup / restore** | `backup`, `restore-dry-run`, `restore-apply`, `vault reseal` | Sealed T2 pack: X-Wing (ML-KEM-768 + X25519) hybrid seal; legacy packs still open, `vault reseal` upgrades them; each blob has its own keypair with the seed wrapped by the passphrase, so confidentiality rests on the passphrase |
 | **Ops bundle** | `ops-bundle` | Unsealed portable ops snapshot |
 | **Pulse pack** | `pulse-pack export\|import\|status` | New writes `ensembly-pulse-pack-v1`; still imports `peram-pulse-pack-v1` — **memory only**; no ops dual-write |
 | **Clock sample (E1)** | `ensembly clock sample`, `ensembly clock status` | Optional future event `clock` metadata: offset bound via chronyc (Linux), sntp (macOS), or `peer:<alias>` transport. Cached at `data/local/clock/sample.json` or `paths.data_dir/clock/sample.json`. Spec: [CLOCK-SAMPLE.md](CLOCK-SAMPLE.md) |

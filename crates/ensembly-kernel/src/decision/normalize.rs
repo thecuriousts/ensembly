@@ -1285,16 +1285,8 @@ pub(super) fn dotted_labels_contain(folded: &str, flag: &str) -> bool {
     })
 }
 
-/// Cue-only views: shared host/cue views plus HTML-stripped, punctuation-join,
-/// and a separate leet view. A hit on any view is a hit.
-#[allow(dead_code)]
-pub fn cue_views(text: &str) -> Vec<String> {
-    let (views, forms) = views_with_canon(text);
-    extend_cue_views(text, views, &forms)
-}
-
 /// Extend already-built host/cue views with cue-only folds, without
-/// running [`views`] again.
+/// running [`views_with_canon`] again.
 pub(super) fn extend_cue_views(
     text: &str,
     mut out: Vec<String>,
@@ -1390,20 +1382,6 @@ pub(super) fn extend_cue_views(
         }
     }
     out
-}
-
-/// Every composed view of `text`. A later check treats a hit on any view as a hit.
-///
-/// Views are built from the raw text (as before) and from the
-/// fixed-point canonicalisation of that text, so a format character
-/// inside a name, a percent-encoded `&`, or a nested entity still
-/// reaches the class folds. Combinations of (d) decode, (e)
-/// de-obfuscation, (c) unicode fold, and (a)/(b) format handling.
-/// Transforms that cannot change this input are skipped, and identical
-/// views are dropped. Linear in `text`.
-#[allow(dead_code)]
-pub fn views(text: &str) -> Vec<String> {
-    views_with_canon(text).0
 }
 
 pub(super) fn views_with_canon(text: &str) -> (Vec<String>, CanonForms) {

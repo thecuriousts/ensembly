@@ -1,6 +1,5 @@
 //! Score: first-pass percent (floor, 0..=100) plus lower-median tokens of passing tasks.
-mod common;
-use common::*;
+use crate::common::*;
 use evalbench_core::score::{
     lower_median, percent_floor, score, score_from_passes, select_run, Score, ScoreError,
 };
