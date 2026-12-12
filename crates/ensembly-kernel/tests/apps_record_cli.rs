@@ -311,7 +311,7 @@ fn reimport_with_another_writer_appends_nothing() {
 }
 
 #[test]
-fn return_to_an_earlier_stage_exits_nonzero_and_names_the_link() {
+fn return_to_an_earlier_stage_appends_reentry_and_keeps_ledger_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     fs::create_dir_all(&data).unwrap();
@@ -354,13 +354,119 @@ fn return_to_an_earlier_stage_exits_nonzero_and_names_the_link() {
         String::from_utf8_lossy(&third.stdout),
         String::from_utf8_lossy(&third.stderr)
     );
-    assert!(!third.status.success(), "{text}");
-    assert!(text.contains(link), "{text}");
-    assert!(text.contains("submitted"), "{text}");
-    assert!(text.contains("next-stage:1"), "{text}");
-    assert_eq!(fs::read(&log).unwrap(), log_twice);
+    assert!(third.status.success(), "{text}");
+    assert!(text.contains("\"appended\":1"), "{text}");
+    let log_thrice = fs::read(&log).unwrap();
+    assert!(log_thrice.starts_with(&log_twice));
+    let added = String::from_utf8_lossy(&log_thrice[log_twice.len()..]).into_owned();
+    assert!(
+        added.contains(&format!("{link}\\tsubmitted\\t2")),
+        "{added}"
+    );
     assert_eq!(fs::read(&ledger).unwrap(), ledger_bytes);
     assert!(ledger_bytes.starts_with(submitted.as_bytes()));
+    let again = run(ensembly_as(dir.path(), "laptop-1")
+        .args(import_args(ledger_s, log_s, "laptop-1"))
+        .args(at));
+    assert!(again.status.success());
+    assert!(String::from_utf8_lossy(&again.stdout).contains("\"appended\":0"));
+    assert_eq!(fs::read(&log).unwrap(), log_thrice);
+}
+
+#[test]
+fn a_regressed_link_does_not_block_the_other_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = write_ledger(dir.path());
+    let log = dir.path().join("data").join("events.jsonl");
+    let ledger_s = ledger.to_str().unwrap();
+    let log_s = log.to_str().unwrap();
+    let at = ["--at", "2026-11-01T12:00:00+01:00"];
+    let first = run(ensembly_as(dir.path(), "laptop-1")
+        .args(import_args(ledger_s, log_s, "laptop-1"))
+        .args(at));
+    assert!(first.status.success());
+    let back = ledger_body().lines().nth(1).unwrap();
+    let regress = back.replace("submitted", "interview");
+    let fresh = ledger_body()
+        .lines()
+        .next()
+        .unwrap()
+        .replace("birch/2", "gum/9");
+    fs::write(&ledger, format!("{}{regress}\n", ledger_body())).unwrap();
+    let second = run(ensembly_as(dir.path(), "laptop-1")
+        .args(import_args(ledger_s, log_s, "laptop-1"))
+        .args(at));
+    assert!(second.status.success());
+    fs::write(
+        &ledger,
+        format!("{}{regress}\n{fresh}\n{back}\n", ledger_body()),
+    )
+    .unwrap();
+    let third = run(ensembly_as(dir.path(), "laptop-1")
+        .args(import_args(ledger_s, log_s, "laptop-1"))
+        .args(at));
+    let text = String::from_utf8_lossy(&third.stdout);
+    assert!(third.status.success(), "{text}");
+    assert!(text.contains("\"appended\":2"), "{text}");
+}
+
+#[test]
+fn long_link_reentry_at_the_key_limit_commits_with_the_other_links() {
+    for first_visit in [199, 200] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        let ledger = data.join("ledger.jsonl");
+        let log = data.join("events.jsonl");
+        let base = "https://jobs.example.test/";
+        let link = format!(
+            "{base}{}",
+            "a".repeat(first_visit - "\tsubmitted".len() - base.len())
+        );
+        let line = |l: &str, st: &str| {
+            format!(
+                "{{\"company\":\"Birch Fictional\",\"role\":\"Ledger Clerk\",\"link\":\"{l}\",\"status\":\"{st}\",\"submit_time\":\"2026-10-26T18:59:00+01:00\",\"cv_version\":\"cv-sample-1\"}}\n"
+            )
+        };
+        let import = || {
+            let out = run(ensembly_as(dir.path(), "laptop-1")
+                .args(import_args(
+                    ledger.to_str().unwrap(),
+                    log.to_str().unwrap(),
+                    "laptop-1",
+                ))
+                .args(["--at", "2026-11-01T12:00:00+01:00"]));
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.status.success(), "{first_visit}: {text}");
+            text
+        };
+        let submitted = line(&link, "submitted");
+        let withdrawn = line(&link, "withdrawn");
+        fs::write(&ledger, &submitted).unwrap();
+        import();
+        fs::write(&ledger, format!("{submitted}{withdrawn}")).unwrap();
+        assert!(import().contains("\"appended\":1"));
+        let before = fs::read(&log).unwrap();
+        fs::write(
+            &ledger,
+            format!(
+                "{submitted}{withdrawn}{}{submitted}",
+                line("https://jobs.example.test/gum/9", "prepared")
+            ),
+        )
+        .unwrap();
+        let ledger_bytes = fs::read(&ledger).unwrap();
+        assert!(import().contains("\"appended\":2"));
+        let after = fs::read(&log).unwrap();
+        assert!(after.starts_with(&before));
+        assert!(import().contains("\"appended\":0"));
+        assert_eq!(fs::read(&log).unwrap(), after);
+        assert_eq!(fs::read(&ledger).unwrap(), ledger_bytes);
+    }
 }
 
 #[test]

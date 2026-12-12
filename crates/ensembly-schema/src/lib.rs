@@ -85,9 +85,10 @@ pub use record::envelope_v2::{
     PARSED_SUMMARY_MAX, RAW_REF_MAX_CHARS, SUBJECTS_MAX, SUBJECT_MAX_CHARS, SUPERSEDES_MAX,
 };
 pub use record::{
-    transition, Aggregate, AggregateId, ClockInfo, ConflictState, EventEnvelope, EventId,
-    EventKind, Evidence, Hash, IdempotencyKey, IllegalTransition, RecordEventPayload, Rfc3339Time,
-    Source, Status as RecordStatus, TextForm, Version,
+    phase_of, phase_transition, shown_status, transition, Aggregate, AggregateId, ClockInfo,
+    ConflictState, EventEnvelope, EventId, EventKind, Evidence, Hash, IdempotencyKey, IllegalPhase,
+    IllegalTransition, Phase, RecordEventPayload, Rfc3339Time, Source, Status as RecordStatus,
+    TextForm, Version,
 };
 pub use replay::{
     current_rows, parse_event_log, replay, replay_log_file, restore_drill, restore_log,

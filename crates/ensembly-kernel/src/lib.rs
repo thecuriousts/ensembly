@@ -117,6 +117,9 @@ pub use ensembly_opportunity_finder::{
 #[cfg(feature = "opportunity-finder")]
 pub use writer_ledger::{idempotency_key, LedgerWriteReceipt};
 
+#[cfg(feature = "localmodel")]
+pub use ensembly_localmodel;
+
 /// Kernel banner for CLI / hosts.
 pub fn kernel_version() -> &'static str {
     concat!(

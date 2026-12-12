@@ -1,0 +1,70 @@
+# Box rows, copied from the box model manifest of 11 Dec 2026. Values are not edited.
+[[model]]
+model_ref = "box-minicpm5-2b"
+repo = "openbmb/MiniCPM5-2B-GGUF"
+revision = "8ad02b786ab81e33d465e1c80562640c55ab2877"
+format = "gguf"
+[[model.file]]
+path = "MiniCPM5-2B-Q4_K_M.gguf"
+size_bytes = 1561318368
+sha256 = "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd"
+# Fixture support files: sizes and hashes are made up, only the shape matters here.
+[[model.file]]
+path = "tokenizer.json"
+kind = "text"
+size_bytes = 2
+sha256 = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+[[model.file]]
+path = "config.json"
+kind = "text"
+size_bytes = 2
+sha256 = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+
+[[model]]
+model_ref = "box-harrier-0.6b"
+repo = "microsoft/harrier-oss-v1-0.6b"
+revision = "f9b9dc8d367d443f2479d27aa5d8d2850c0774ee"
+format = "safetensors"
+# Fixture text: the real instruction comes from the model card when the row is filled.
+query_prefix = "Instruct: Given a job search query, retrieve relevant postings\nQuery: "
+[[model.file]]
+path = "model.safetensors"
+size_bytes = 1192133232
+sha256 = "6bb124227f33c3dbf7fbbd38119b2afa8be959e93666d3c9be7142b66708b66c"
+
+[[model]]
+model_ref = "box-reranker-small"
+repo = "Horizon-Labs/multilingual-reranker-small"
+revision = "71cee4be46041e0d204350b57189e5903fe735e1"
+format = "onnx"
+[[model.file]]
+path = "onnx/model_quantized.onnx"
+size_bytes = 268407694
+sha256 = "f913154682468bfe92d6a7e02ed4e994e548c112fddc74452b573b17c949046e"
+
+[[model]]
+model_ref = "box-pianissimo-sv"
+repo = "KlangAI/pianissimo-sv-onnx"
+revision = "63730c6021234f26b9bbae9a07a04fec39e7a52e"
+format = "onnx"
+[[model.file]]
+path = "encoder-model.int8.onnx"
+size_bytes = 630313965
+sha256 = "13288a5f4f009bf6bf8a3260044d098f6922e8caf1c564521d4962fa5749f66c"
+[[model.file]]
+path = "decoder_joint-model.int8.onnx"
+size_bytes = 30025652
+sha256 = "0f9213242acd8874f2717c5e3cdb888d4e7673ddf3abb9ee3a2fd2eaf0acdd03"
+[[model.file]]
+path = "nemo128.onnx"
+size_bytes = 138824
+sha256 = "5b4a84c52eeaa615dc46d781cc7e4598f9b432184831d57493c48adcd01371a9"
+
+# Only MiniCPM5 is an HTTP service; the others load in process and have no service row.
+[[service]]
+name = "route-json"
+host = "box"
+model_ref = "box-minicpm5-2b"
+endpoint = "http://127.0.0.1:18081/v1"
+capabilities = ["chat_json"]
+tier = "local_light"
