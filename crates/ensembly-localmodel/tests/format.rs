@@ -199,11 +199,13 @@ fn verify_with_side(kind: Option<&str>, side: &[u8]) -> Result<(), Refusal> {
 #[test]
 fn a_text_support_file_next_to_the_weights_is_accepted() {
     assert!(verify_with_side(Some("text"), b"{\"vocab\": [\"a\", \"b\"]}").is_ok());
-    assert!(verify_with_side(Some("text"), b"plain text vocab\nline two\n").is_ok());
-    assert!(
-        verify_with_side(Some("text"), b"").is_ok(),
-        "an empty text file is text"
-    );
+    for side in [b"plain text vocab\nline two\n".as_slice(), b"".as_slice()] {
+        let result = verify_with_side(Some("text"), side);
+        assert!(
+            mismatch(&result),
+            "text means valid JSON, so {side:?} is refused: {result:?}"
+        );
+    }
     assert!(
         verify_with_side(None, b"{\"vocab\": []}").is_err(),
         "without kind = text the file is weights and must look like gguf"
@@ -219,6 +221,8 @@ fn a_pickle_or_zip_named_tokenizer_json_is_still_refused() {
         b"PK\x05\x06".as_slice(),
         b"\xff\xfe not utf-8".as_slice(),
         b"text\x00with a nul".as_slice(),
+        b"{\"a\":\"x\x00y\"}".as_slice(),
+        b"cos\nsystem\n(S'echo hi'\ntR.".as_slice(),
     ] {
         let result = verify_with_side(Some("text"), side);
         assert!(mismatch(&result), "{side:?}: {result:?}");
