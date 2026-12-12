@@ -1,7 +1,6 @@
 //! Frozen synthetic task set and its hash (method documented in src/taskset.rs).
-mod common;
-use common::*;
 use evalbench_core::taskset::{manifest, set_hash, FixtureFile, TaskSet, TaskSetError};
+use evalbench_test_support::*;
 
 const IDS: [&str; 12] = [
     "t01-full",

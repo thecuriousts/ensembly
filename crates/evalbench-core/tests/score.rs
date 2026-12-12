@@ -1,10 +1,9 @@
 //! Score: first-pass percent (floor, 0..=100) plus lower-median tokens of passing tasks.
-mod common;
-use common::*;
 use evalbench_core::score::{
     lower_median, percent_floor, score, score_from_passes, select_run, Score, ScoreError,
 };
 use evalbench_core::trace::{parse_traces, TraceRow};
+use evalbench_test_support::*;
 
 const H: &str = "55faad2e303c22039226da1295312218c6f3b51af4d643d00ab5af8364b4b3df";
 

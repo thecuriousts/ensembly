@@ -1,11 +1,10 @@
 //! Runner over a replay client: golden traces, no network.
-mod common;
-use common::*;
 use evalbench_core::runner::{
     run_set, trace_for, ClientError, ModelClient, ModelReply, ReplayClient, RunError,
 };
 use evalbench_core::score::score;
 use evalbench_core::trace::TraceRow;
+use evalbench_test_support::*;
 
 fn replies() -> String {
     read(&fixtures().join("replay/replies.jsonl"))

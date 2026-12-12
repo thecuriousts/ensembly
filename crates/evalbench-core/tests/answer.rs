@@ -1,8 +1,7 @@
 //! Frozen answer checker and the frozen prompt.
-mod common;
-use common::*;
 use evalbench_core::answer::{check_answer, parse_answer, AnswerError};
 use evalbench_core::runner::{render_prompt, PROMPT_ID, PROMPT_TEMPLATE};
+use evalbench_test_support::*;
 
 const PROMPT_SHA256: &str = "db35a8ff4710d105449cb25302d914fdc59cb2449d68be1aa72d9f10cf5efc40";
 

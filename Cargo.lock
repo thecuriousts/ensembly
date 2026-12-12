@@ -538,11 +538,22 @@ dependencies = [
 name = "evalbench-core"
 version = "0.1.0"
 dependencies = [
+ "evalbench-test-support",
  "hex",
  "serde",
  "serde_json",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "evalbench-test-support"
+version = "0.1.0"
+dependencies = [
+ "evalbench-core",
+ "hex",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
