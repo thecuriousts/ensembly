@@ -29,12 +29,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: the allow scan catches planted examples
+        run: bash scripts/localmodel-no-allow.sh --self-test
       - name: no allow attributes for dead_code or unused
-        run: |
-          if grep -rnE '#!?\[(allow|expect)\([^]]*(dead_code|unused)' crates/ensembly-localmodel --include='*.rs'; then
-            echo "unused code is deleted, never silenced"
-            exit 1
-          fi
+        run: bash scripts/localmodel-no-allow.sh crates/ensembly-localmodel
       - uses: bnjbvr/cargo-machete@431e75731b681a69a4cfdeb1315b505778bb5c70 # v0.10.1
         with:
           args: crates/ensembly-localmodel crates/ensembly-kernel

@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use ensembly_localmodel::{
-    Approval, Calibration, CloudPolicy, Effect, Error, Input, InputRef, Ladder, ModelRef, Outcome,
-    ProvenanceLog, Request, Task, Thresholds, Tier, TierResult, TierRunner,
+    Approval, Calibration, CloudPolicy, Effect, Error, ExistingResult, Input, InputRef, Ladder,
+    ModelRef, Outcome, ProvenanceLog, Request, Task, Thresholds, Tier, TierResult, TierRunner,
 };
 use proptest::prelude::*;
 use serde_json::{json, Value};
@@ -561,32 +561,164 @@ fn reopening_the_log_keeps_earlier_lines() {
     assert_eq!(fs::read(log_path(dir.path())).unwrap(), before);
 }
 
+fn cloud_model() -> ModelRef {
+    ModelRef {
+        id: "cloud-fixture".into(),
+        revision: "r1".into(),
+    }
+}
+
 #[test]
 fn record_cloud_appends_a_line_and_leaves_the_call_line_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let (light, _) = Fake::boxed(Tier::LocalLight, answered(0.1));
+    let (ladder, call_id) = awaiting(dir.path());
+    ladder
+        .log()
+        .record_approval(&call_id, Approval::Yes)
+        .unwrap();
+    assert_eq!(
+        ladder.log().cloud_after_approval(&call_id).unwrap(),
+        Outcome::CloudRequested
+    );
+    let before = fs::read(log_path(dir.path())).unwrap();
+
+    ladder
+        .log()
+        .record_cloud(&call_id, &cloud_model(), 1200)
+        .unwrap();
+
+    let after = fs::read(log_path(dir.path())).unwrap();
+    assert!(after.starts_with(&before));
+    let log = lines(dir.path());
+    assert_eq!(log.len(), 4);
+    assert_eq!(log[3]["event"], "cloud_result");
+    assert_eq!(log[3]["call_id"], Value::String(call_id));
+    assert_eq!(log[3]["cost_micro_usd"], 1200);
+}
+
+#[test]
+fn record_cloud_refuses_a_call_without_a_usable_yes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ladder, asked) = awaiting(dir.path());
+    let never = ladder
+        .decide(&request(Effect::Reversible, CloudPolicy::Never))
+        .unwrap()
+        .call_id;
+    let denied = {
+        let call = ladder
+            .decide(&request(Effect::Reversible, CloudPolicy::AskEach))
+            .unwrap()
+            .call_id;
+        ladder.log().record_approval(&call, Approval::No).unwrap();
+        call
+    };
+    let yes_unused = {
+        let call = ladder
+            .decide(&request(Effect::Reversible, CloudPolicy::AskEach))
+            .unwrap()
+            .call_id;
+        ladder.log().record_approval(&call, Approval::Yes).unwrap();
+        call
+    };
+    let before = fs::read(log_path(dir.path())).unwrap();
+
+    for call_id in [
+        asked.as_str(),
+        never.as_str(),
+        denied.as_str(),
+        yes_unused.as_str(),
+        "no-such-call",
+    ] {
+        assert!(
+            matches!(
+                ladder.log().record_cloud(call_id, &cloud_model(), 1),
+                Err(Error::NoApproval)
+            ),
+            "{call_id} has no yes that was handed out"
+        );
+    }
+    assert_eq!(fs::read(log_path(dir.path())).unwrap(), before);
+}
+
+#[test]
+fn a_cloud_result_is_recorded_once_per_yes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ladder, call_id) = awaiting(dir.path());
+    ladder
+        .log()
+        .record_approval(&call_id, Approval::Yes)
+        .unwrap();
+    ladder.log().cloud_after_approval(&call_id).unwrap();
+    ladder
+        .log()
+        .record_cloud(&call_id, &cloud_model(), 1)
+        .unwrap();
+
+    assert!(matches!(
+        ladder.log().record_cloud(&call_id, &cloud_model(), 1),
+        Err(Error::AlreadyRecorded)
+    ));
+    assert_eq!(lines(dir.path()).len(), 4);
+}
+
+#[test]
+fn keep_existing_result_is_recorded_once_against_the_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let (light, _) = Fake::boxed(Tier::LocalLight, answered(0.5));
     let ladder = ladder(dir.path(), vec![light]);
     let answer = ladder
         .decide(&request(Effect::Reversible, CloudPolicy::KeepExisting))
         .unwrap();
     let before = fs::read(log_path(dir.path())).unwrap();
 
-    let cloud_model = ModelRef {
-        id: "cloud-fixture".into(),
-        revision: "r1".into(),
-    };
     ladder
         .log()
-        .record_cloud(&answer.call_id, &cloud_model, 1200)
+        .record_existing_path(&answer.call_id, ExistingResult::Served)
         .unwrap();
 
-    let after = fs::read(log_path(dir.path())).unwrap();
-    assert!(after.starts_with(&before));
+    assert!(fs::read(log_path(dir.path())).unwrap().starts_with(&before));
     let log = lines(dir.path());
     assert_eq!(log.len(), 2);
-    assert_eq!(log[1]["event"], "cloud_result");
-    assert_eq!(log[1]["call_id"], Value::String(answer.call_id));
-    assert_eq!(log[1]["cost_micro_usd"], 1200);
+    assert_eq!(log[1]["event"], "existing_path_result");
+    assert_eq!(log[1]["call_id"], Value::String(answer.call_id.clone()));
+    assert_eq!(log[1]["tier"], "existing_path");
+    assert_eq!(log[1]["outcome"], "served");
+    assert!(
+        matches!(
+            ladder
+                .log()
+                .record_existing_path(&answer.call_id, ExistingResult::Failed),
+            Err(Error::AlreadyRecorded)
+        ),
+        "one result per call"
+    );
+    assert_eq!(
+        lines(dir.path()).len(),
+        2,
+        "the refused result appended nothing"
+    );
+}
+
+#[test]
+fn existing_path_result_needs_a_keep_existing_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ladder, asked) = awaiting(dir.path());
+    let never = ladder
+        .decide(&request(Effect::Reversible, CloudPolicy::Never))
+        .unwrap()
+        .call_id;
+    for call_id in [asked.as_str(), never.as_str(), "no-such-call"] {
+        assert!(
+            matches!(
+                ladder
+                    .log()
+                    .record_existing_path(call_id, ExistingResult::Failed),
+                Err(Error::NotExistingPath)
+            ),
+            "{call_id} is not an existing-path call"
+        );
+    }
+    assert_eq!(lines(dir.path()).len(), 2, "nothing was appended");
 }
 
 #[test]
@@ -682,7 +814,7 @@ proptest! {
                     ladder.log().cloud_after_approval(&last_call).unwrap();
                 }
                 Step::Cloud => {
-                    ladder.log().record_cloud(&last_call, &model, 1).unwrap();
+                    let _refused_or_appended = ladder.log().record_cloud(&last_call, &model, 1);
                 }
             }
             let now = fs::read(log_path(dir.path())).unwrap();
