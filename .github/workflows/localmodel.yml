@@ -45,7 +45,9 @@ jobs:
       - name: clippy
         run: |
           cargo clippy --locked -p ensembly-localmodel --all-targets -- -D warnings
-          cargo clippy --locked -p ensembly-kernel --features localmodel --all-targets -- -D warnings
+          # The layer above is deny-clean. Kernel members opted into workspace lints,
+          # so the feature build uses that pending set instead of a bare -D warnings.
+          bash scripts/check-lints.sh -p ensembly-kernel --features localmodel --all-targets
       - name: test
         run: |
           cargo test --locked -p ensembly-localmodel

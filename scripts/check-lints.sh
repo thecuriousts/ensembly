@@ -33,8 +33,14 @@ PENDING=(
 allow=()
 for l in "${PENDING[@]}"; do allow+=(-A "$l"); done
 
-cargo clippy --locked --workspace --all-targets -- -D warnings "${allow[@]}"
-cargo clippy --locked --workspace --all-targets --all-features -- -D warnings "${allow[@]}"
+# No args: whole workspace, then again with every feature (includes localmodel).
+# Args are extra cargo clippy selectors, for a job that must use this same pending set.
+if [ $# -eq 0 ]; then
+  cargo clippy --locked --workspace --all-targets -- -D warnings "${allow[@]}"
+  cargo clippy --locked --workspace --all-targets --all-features -- -D warnings "${allow[@]}"
+else
+  cargo clippy --locked "$@" -- -D warnings "${allow[@]}"
+fi
 
 dir_args=(crates)
 if grep -rPzl '#!?\[(?:cfg_attr\([^\]]*?)?allow\(' "${dir_args[@]}"; then
