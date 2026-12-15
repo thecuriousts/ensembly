@@ -1,0 +1,117 @@
+{
+  "walk": {
+    "retry_limit": 2,
+    "states": [
+      "entry",
+      "guard",
+      "next",
+      "summit",
+      "stop"
+    ]
+  },
+  "record": {
+    "kind": "liturgy-route",
+    "fields": [
+      "kind",
+      "host",
+      "intent",
+      "forest",
+      "entry",
+      "walk",
+      "summit",
+      "retries",
+      "index_hash"
+    ],
+    "host_alias": [
+      "laptop-1",
+      "laptop-2",
+      "mac-mini"
+    ],
+    "retries_max": 2,
+    "store": "An operator copies this object into the Ensembly record envelope ext bag, or into a pulse memory row."
+  },
+  "tables": {
+    "forests": {
+      "file": "rules/forests.tsv",
+      "columns": [
+        "forest",
+        "entry_skill",
+        "purpose",
+        "summit_proof",
+        "status",
+        "origin"
+      ],
+      "key": [
+        "forest"
+      ]
+    },
+    "entries": {
+      "file": "rules/entries.tsv",
+      "columns": [
+        "intent_pattern",
+        "forest",
+        "entry_skill",
+        "status",
+        "origin"
+      ],
+      "key": [
+        "intent_pattern"
+      ]
+    },
+    "next": {
+      "file": "rules/next.tsv",
+      "columns": [
+        "from_skill",
+        "condition",
+        "to_skill",
+        "status",
+        "origin"
+      ],
+      "key": [
+        "from_skill",
+        "condition"
+      ]
+    },
+    "guards": {
+      "file": "rules/guards.tsv",
+      "columns": [
+        "skill",
+        "precondition",
+        "status",
+        "origin"
+      ],
+      "key": [
+        "skill",
+        "precondition"
+      ]
+    },
+    "harness_map": {
+      "file": "rules/harness-map.tsv",
+      "columns": [
+        "harness",
+        "install_rule",
+        "load_rule"
+      ],
+      "key": [
+        "harness"
+      ]
+    },
+    "skills": {
+      "file": "index/skills.tsv",
+      "columns": [
+        "id",
+        "harness",
+        "source",
+        "path",
+        "description",
+        "triggers",
+        "content_hash"
+      ],
+      "key": [
+        "id",
+        "harness",
+        "source"
+      ]
+    }
+  }
+}

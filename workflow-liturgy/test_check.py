@@ -1,0 +1,425 @@
+"""Checks for the liturgy tables.
+
+The tables are the router. These tests name the failures the check must catch.
+"""
+
+import json
+import shutil
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+
+import check
+
+ROOT = Path(__file__).resolve().parent
+
+
+def row_skill(skill_id):
+    return {
+        "id": skill_id,
+        "harness": "reference",
+        "source": "reference",
+        "path": f"reference/skills/{skill_id}/SKILL.md",
+        "description": f"{skill_id} does one job.",
+        "triggers": skill_id,
+        "content_hash": "ab" * 32,
+    }
+
+
+def base_tables():
+    return {
+        "forests": [
+            {
+                "forest": "context",
+                "entry_skill": "ai-optimization",
+                "purpose": "Shrink context before synthesis.",
+                "summit_proof": "The note names the files the next skill may open.",
+                "status": "active",
+                "origin": "seed",
+            }
+        ],
+        "entries": [
+            {
+                "intent_pattern": "shrink context",
+                "forest": "context",
+                "entry_skill": "ai-optimization",
+                "status": "active",
+                "origin": "seed",
+            }
+        ],
+        "next": [
+            {
+                "from_skill": "ai-optimization",
+                "condition": "summit",
+                "to_skill": "stop",
+                "status": "active",
+                "origin": "seed",
+            }
+        ],
+        "guards": [
+            {
+                "skill": "ai-optimization",
+                "precondition": "the intent is one sentence",
+                "status": "active",
+                "origin": "seed",
+            }
+        ],
+        "harness_map": [
+            {
+                "harness": name,
+                "install_rule": f"project skill root for {name}",
+                "load_rule": "Read the index. Load one skill.",
+            }
+            for name in ("cursor", "grok", "claude", "codex")
+        ],
+        "skills": [row_skill("ai-optimization")],
+    }
+
+
+class ValidateTablesTest(unittest.TestCase):
+    def test_valid_tables_have_no_findings(self):
+        self.assertEqual(check.validate_tables(check.MIN_SCHEMA, base_tables()), [])
+
+    def test_retry_limit_must_be_two(self):
+        schema = json.loads(json.dumps(check.MIN_SCHEMA))
+        schema["walk"]["retry_limit"] = 3
+        findings = check.validate_tables(schema, base_tables())
+        self.assertIn("bad-retry-limit: 3", findings)
+
+    def test_duplicate_skill_key_is_flagged(self):
+        tables = base_tables()
+        tables["skills"].append(row_skill("ai-optimization"))
+        findings = check.validate_tables(check.MIN_SCHEMA, tables)
+        self.assertTrue(any(item.startswith("duplicate-name:") for item in findings))
+
+    def test_same_id_on_two_sources_is_allowed(self):
+        tables = base_tables()
+        pinned = row_skill("ai-optimization")
+        pinned["source"] = "pinned"
+        pinned["harness"] = "cursor"
+        pinned["path"] = ".cursor/skills/ai-optimization/SKILL.md"
+        tables["skills"].append(pinned)
+        self.assertEqual(check.validate_tables(check.MIN_SCHEMA, tables), [])
+
+    def test_shared_trigger_is_flagged(self):
+        tables = base_tables()
+        other = row_skill("architecture-synthesis")
+        other["triggers"] = "ai-optimization"
+        tables["skills"].append(other)
+        findings = check.validate_tables(check.MIN_SCHEMA, tables)
+        self.assertTrue(any(item.startswith("overlapping-triggers:") for item in findings))
+
+    def test_intent_pattern_subset_is_flagged(self):
+        tables = base_tables()
+        tables["entries"].append(
+            {
+                "intent_pattern": "shrink context now",
+                "forest": "context",
+                "entry_skill": "ai-optimization",
+                "status": "active",
+                "origin": "seed",
+            }
+        )
+        findings = check.validate_tables(check.MIN_SCHEMA, tables)
+        self.assertTrue(any(item.startswith("overlapping-triggers:") for item in findings))
+
+    def test_entry_skill_must_match_the_forest(self):
+        tables = base_tables()
+        tables["entries"][0]["entry_skill"] = "other-skill"
+        findings = check.validate_tables(check.MIN_SCHEMA, tables)
+        self.assertTrue(any(item.startswith("bad-entry:") for item in findings))
+
+    def test_short_row_is_a_finding(self):
+        with self.assertRaises(ValueError):
+            check.parse_tsv("id\tharness\nonly-id\n", ["id", "harness"])
+
+
+class RefreshTest(unittest.TestCase):
+    def test_hand_row_stays_when_the_skill_is_gone(self):
+        rows = [
+            {
+                "from_skill": "tidy-commit-push",
+                "condition": "hand-ship",
+                "to_skill": "stop",
+                "status": "active",
+                "origin": "hand",
+            }
+        ]
+        out = check.refresh_rules(rows, set(), ["from_skill", "to_skill"], None)
+        self.assertEqual(out, rows)
+        self.assertEqual(rows[0]["status"], "active")
+
+    def test_missing_skill_is_marked_and_kept(self):
+        rows = [
+            {
+                "from_skill": "old-skill",
+                "condition": "summit",
+                "to_skill": "stop",
+                "status": "active",
+                "origin": "seed",
+            }
+        ]
+        out = check.refresh_rules(rows, set(), ["from_skill", "to_skill"], None)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["status"], "removed")
+        self.assertEqual(rows[0]["status"], "active")
+
+    def test_returned_skill_is_active_again(self):
+        rows = [
+            {
+                "skill": "old-skill",
+                "precondition": "seen",
+                "status": "removed",
+                "origin": "refresh",
+            }
+        ]
+        out = check.refresh_rules(rows, {"old-skill"}, ["skill"], None)
+        self.assertEqual(out[0]["status"], "active")
+
+    def test_indexed_skills_do_not_grow_new_guard_rows(self):
+        guards = [
+            {
+                "skill": "ai-optimization",
+                "precondition": "the intent is one sentence",
+                "status": "active",
+                "origin": "seed",
+            }
+        ]
+
+        def make(skill_id):
+            return {
+                "skill": skill_id,
+                "precondition": "seen",
+                "status": "active",
+                "origin": "refresh",
+            }
+
+        present = {"ai-optimization", "ste-orwell-writing"}
+        out = check.refresh_rules(guards, present, ["skill"], make, set())
+        self.assertEqual(out, guards)
+
+    def test_indexed_skill_is_not_a_new_id(self):
+        old = [row_skill("ai-optimization")]
+        self.assertEqual(check.new_skill_ids(old, old), set())
+        found = [row_skill("ai-optimization"), row_skill("ste-orwell-writing")]
+        self.assertEqual(check.new_skill_ids(old, found), {"ste-orwell-writing"})
+
+    def test_new_skill_appends_once_and_the_second_pass_matches(self):
+        def make(skill_id):
+            return {
+                "skill": skill_id,
+                "precondition": "seen",
+                "status": "active",
+                "origin": "refresh",
+            }
+
+        once = check.refresh_rules([], {"b", "a"}, ["skill"], make)
+        twice = check.refresh_rules(once, {"b", "a"}, ["skill"], make)
+        self.assertEqual([item["skill"] for item in once], ["a", "b"])
+        self.assertEqual(once, twice)
+
+    def test_index_keeps_reference_rows_and_is_stable(self):
+        old = [row_skill("ai-optimization")]
+        installed = row_skill("ai-optimization")
+        installed["source"] = "installed"
+        installed["harness"] = "cursor"
+        installed["path"] = ".cursor/skills/ai-optimization/SKILL.md"
+        installed["content_hash"] = "cd" * 32
+        found = [installed]
+        once = check.refresh_index(old, found)
+        twice = check.refresh_index(once, found)
+        self.assertEqual(once, twice)
+        sources = {(item["source"], item["harness"]) for item in once}
+        self.assertEqual(sources, {("reference", "reference"), ("installed", "cursor")})
+
+    def test_index_drops_a_stale_installed_row(self):
+        stale = row_skill("gone")
+        stale["source"] = "installed"
+        stale["harness"] = "cursor"
+        stale["path"] = ".cursor/skills/gone/SKILL.md"
+        once = check.refresh_index([stale, row_skill("ai-optimization")], [])
+        self.assertEqual([item["id"] for item in once], ["ai-optimization"])
+
+    def test_reference_path_is_refused(self):
+        with self.assertRaises(ValueError):
+            check.refuse_reference_edit("reference/skills/ai-optimization/SKILL.md")
+
+
+class DecisionTest(unittest.TestCase):
+    def test_record_accepts_a_host_alias(self):
+        record = {
+            "kind": "liturgy-route",
+            "host": "laptop-1",
+            "intent": "shrink context",
+            "forest": "context",
+            "entry": "ai-optimization",
+            "walk": ["ai-optimization"],
+            "summit": "The note names the files.",
+            "retries": 2,
+            "index_hash": "ab" * 32,
+        }
+        self.assertEqual(check.validate_decision(record), [])
+
+    def test_record_rejects_a_third_retry(self):
+        record = {
+            "kind": "liturgy-route",
+            "host": "laptop-2",
+            "intent": "shrink context",
+            "forest": "context",
+            "entry": "ai-optimization",
+            "walk": ["ai-optimization"],
+            "summit": "The note names the files.",
+            "retries": 3,
+            "index_hash": "ab" * 32,
+        }
+        self.assertIn("bad-retries: 3", check.validate_decision(record))
+
+
+class RefreshCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name) / "liturgy"
+        shutil.copytree(ROOT / "rules", self.data / "rules")
+        shutil.copytree(ROOT / "index", self.data / "index")
+        self.skills = Path(self.tmp.name) / ".cursor" / "skills"
+        self.skills.mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write_skill(self, directory, skill_id, description):
+        directory.mkdir(parents=True, exist_ok=True)
+        text = f"---\nname: {skill_id}\ndescription: {description}\n---\n# {skill_id}\n"
+        (directory / "SKILL.md").write_text(text, encoding="utf-8")
+
+    def _refresh(self, extra=None):
+        argv = ["refresh", "--root", str(self.skills), "--data", str(self.data)]
+        if extra:
+            argv.extend(extra)
+        return check.main(argv)
+
+    def test_refresh_writes_new_rows_and_a_second_run_is_empty(self):
+        self._write_skill(self.skills / "plain-note", "plain-note", "Write one plain note.")
+        (self.skills / "plain-note" / "SKILL.md.bak").write_text("old\n", encoding="utf-8")
+        self._write_skill(self.skills / "old.bak" / "skip", "old-bak", "Skip this backup.")
+        hidden = self.skills / "reference" / "hidden"
+        self._write_skill(hidden, "hidden-skill", "Do not index.")
+        outside = Path(self.tmp.name) / "outside-skill"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text(
+            "---\nname: linked-note\ndescription: >\n  Follow the link.\n---\n# linked\n",
+            encoding="utf-8",
+        )
+        (self.skills / "linked-note").symlink_to(outside, target_is_directory=True)
+        guards = self.data / "rules" / "guards.tsv"
+        guards.write_text(
+            guards.read_text(encoding="utf-8")
+            + "gone-skill\tseen\tactive\tseed\n"
+            + "hand-only\thand precondition\tactive\thand\n"
+            + "plain-note\tseen\tremoved\trefresh\n",
+            encoding="utf-8",
+        )
+        first = StringIO()
+        with redirect_stdout(first):
+            code = self._refresh()
+        self.assertEqual(code, 0)
+        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
+        guard_text = guards.read_text(encoding="utf-8")
+        self.assertIn("plain-note\tcursor\tinstalled\tplain-note/SKILL.md\t", index)
+        self.assertIn("linked-note\tcursor\tinstalled\tlinked-note/SKILL.md\t", index)
+        self.assertIn("Follow the link.", index)
+        self.assertIn("adversarial-audit\treference\treference\t", index)
+        self.assertNotIn("old-bak", index)
+        self.assertNotIn("hidden-skill", index)
+        self.assertNotIn("SKILL.md.bak", index)
+        self.assertNotIn("/home/", index)
+        self.assertNotIn(str(self.tmp.name), index)
+        self.assertEqual(guard_text.count("plain-note\t"), 1)
+        self.assertIn("plain-note\tseen\tactive\trefresh", guard_text)
+        self.assertIn("linked-note\tseen\tactive\trefresh", guard_text)
+        self.assertIn("gone-skill\tseen\tremoved\tseed", guard_text)
+        self.assertIn("hand-only\thand precondition\tactive\thand", guard_text)
+        self.assertNotIn("diff empty", first.getvalue())
+        files = {
+            path: path.read_bytes()
+            for path in self.data.rglob("*")
+            if path.is_file()
+        }
+        second = StringIO()
+        with redirect_stdout(second):
+            again = self._refresh()
+        self.assertEqual(again, 0)
+        self.assertEqual(second.getvalue().strip(), "diff empty")
+        self.assertEqual(
+            files,
+            {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()},
+        )
+
+    def test_refresh_keeps_the_other_source(self):
+        self._write_skill(self.skills / "plain-note", "plain-note", "Write one plain note.")
+        self.assertEqual(self._refresh(["--source", "pinned"]), 0)
+        self.assertEqual(self._refresh(["--source", "installed"]), 0)
+        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
+        self.assertIn("plain-note\tcursor\tpinned\t", index)
+        self.assertIn("plain-note\tcursor\tinstalled\t", index)
+
+    def test_refresh_refuses_the_reference_folder(self):
+        sample = self.data / "reference" / "skills" / "sample"
+        self._write_skill(sample, "sample-skill", "Leave this file.")
+        before = sample.joinpath("SKILL.md").read_bytes()
+        index_before = (self.data / "index" / "skills.tsv").read_bytes()
+        code = check.main(
+            ["refresh", "--root", str(self.data / "reference" / "skills"), "--data", str(self.data)]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(sample.joinpath("SKILL.md").read_bytes(), before)
+        self.assertEqual((self.data / "index" / "skills.tsv").read_bytes(), index_before)
+
+    def test_refresh_asks_for_a_harness_when_the_root_has_none(self):
+        bare = Path(self.tmp.name) / "skills-plain"
+        self._write_skill(bare / "plain-note", "plain-note", "Write one plain note.")
+        before = (self.data / "index" / "skills.tsv").read_bytes()
+        code = check.main(["refresh", "--root", str(bare), "--data", str(self.data)])
+        self.assertEqual(code, 2)
+        self.assertEqual((self.data / "index" / "skills.tsv").read_bytes(), before)
+
+    def test_default_command_checks_the_repo(self):
+        self.assertEqual(check.main([]), 0)
+
+    def test_unknown_command_is_refused(self):
+        self.assertEqual(check.main(["nope"]), 2)
+
+
+class RootTest(unittest.TestCase):
+    def test_repo_tables_match_the_schema(self):
+        self.assertEqual(check.validate_root(ROOT), [])
+
+    def test_hash_mismatch_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT / "rules", root / "rules")
+            shutil.copytree(ROOT / "index", root / "index")
+            skill = root / "reference" / "skills" / "ai-optimization"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("changed\n", encoding="utf-8")
+            text = (root / "index" / "skills.tsv").read_text(encoding="utf-8")
+            # Point one reference row at this file with a hash that cannot match.
+            lines = text.splitlines()
+            header, rows = lines[0], lines[1:]
+            rows = [row for row in rows if not row.startswith("ai-optimization\t")]
+            rows.append(
+                "ai-optimization\treference\treference\t"
+                "reference/skills/ai-optimization/SKILL.md\t"
+                "changed\tai-optimization\t" + ("ab" * 32)
+            )
+            (root / "index" / "skills.tsv").write_text(
+                header + "\n" + "\n".join(rows) + "\n", encoding="utf-8"
+            )
+            findings = check.validate_root(root)
+            self.assertTrue(any(item.startswith("bad-hash:") for item in findings))
+
+
+if __name__ == "__main__":
+    unittest.main()

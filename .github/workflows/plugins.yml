@@ -54,3 +54,8 @@ jobs:
       - name: cursor flowingstack
         working-directory: marketplaces/cursor/flowingstack
         run: python3 -m unittest discover -s test
+      - name: workflow liturgy
+        working-directory: workflow-liturgy
+        run: |
+          python3 check.py
+          python3 -m unittest test_check.py
