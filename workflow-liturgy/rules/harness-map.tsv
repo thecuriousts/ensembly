@@ -1,0 +1,5 @@
+harness	install_rule	load_rule
+cursor	Project directory .cursor/skills, then the Cursor user skills directory, then each installed plugin skill tree. Follow symlinks. Skip a name that ends in .bak.	Read index/skills.tsv. Load one SKILL.md whose description matches the intent.
+grok	Project directory .grok/skills, then the Grok user skills directory, then each installed plugin skill tree. Follow symlinks. Skip a name that ends in .bak.	Read index/skills.tsv. Load one SKILL.md whose description matches the intent.
+claude	Project directory .claude/skills, then the Claude user skills directory, then each installed plugin skill tree. Follow symlinks. Skip a name that ends in .bak.	Read index/skills.tsv. Load one SKILL.md whose description matches the intent.
+codex	Project directories .codex/skills and .agents/skills, then the Codex user skills directory, then each installed plugin skill tree. Follow symlinks. Skip a name that ends in .bak.	Read index/skills.tsv. Load one SKILL.md whose description matches the intent.
