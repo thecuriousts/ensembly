@@ -7,6 +7,8 @@ import json
 import shutil
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 import check
@@ -273,6 +275,121 @@ class DecisionTest(unittest.TestCase):
             "index_hash": "ab" * 32,
         }
         self.assertIn("bad-retries: 3", check.validate_decision(record))
+
+
+class RefreshCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name) / "liturgy"
+        shutil.copytree(ROOT / "rules", self.data / "rules")
+        shutil.copytree(ROOT / "index", self.data / "index")
+        self.skills = Path(self.tmp.name) / ".cursor" / "skills"
+        self.skills.mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write_skill(self, directory, skill_id, description):
+        directory.mkdir(parents=True, exist_ok=True)
+        text = f"---\nname: {skill_id}\ndescription: {description}\n---\n# {skill_id}\n"
+        (directory / "SKILL.md").write_text(text, encoding="utf-8")
+
+    def _refresh(self, extra=None):
+        argv = ["refresh", "--root", str(self.skills), "--data", str(self.data)]
+        if extra:
+            argv.extend(extra)
+        return check.main(argv)
+
+    def test_refresh_writes_new_rows_and_a_second_run_is_empty(self):
+        self._write_skill(self.skills / "plain-note", "plain-note", "Write one plain note.")
+        (self.skills / "plain-note" / "SKILL.md.bak").write_text("old\n", encoding="utf-8")
+        self._write_skill(self.skills / "old.bak" / "skip", "old-bak", "Skip this backup.")
+        hidden = self.skills / "reference" / "hidden"
+        self._write_skill(hidden, "hidden-skill", "Do not index.")
+        outside = Path(self.tmp.name) / "outside-skill"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text(
+            "---\nname: linked-note\ndescription: >\n  Follow the link.\n---\n# linked\n",
+            encoding="utf-8",
+        )
+        (self.skills / "linked-note").symlink_to(outside, target_is_directory=True)
+        guards = self.data / "rules" / "guards.tsv"
+        guards.write_text(
+            guards.read_text(encoding="utf-8")
+            + "gone-skill\tseen\tactive\tseed\n"
+            + "hand-only\thand precondition\tactive\thand\n"
+            + "plain-note\tseen\tremoved\trefresh\n",
+            encoding="utf-8",
+        )
+        first = StringIO()
+        with redirect_stdout(first):
+            code = self._refresh()
+        self.assertEqual(code, 0)
+        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
+        guard_text = guards.read_text(encoding="utf-8")
+        self.assertIn("plain-note\tcursor\tinstalled\tplain-note/SKILL.md\t", index)
+        self.assertIn("linked-note\tcursor\tinstalled\tlinked-note/SKILL.md\t", index)
+        self.assertIn("Follow the link.", index)
+        self.assertIn("adversarial-audit\treference\treference\t", index)
+        self.assertNotIn("old-bak", index)
+        self.assertNotIn("hidden-skill", index)
+        self.assertNotIn("SKILL.md.bak", index)
+        self.assertNotIn("/home/", index)
+        self.assertNotIn(str(self.tmp.name), index)
+        self.assertEqual(guard_text.count("plain-note\t"), 1)
+        self.assertIn("plain-note\tseen\tactive\trefresh", guard_text)
+        self.assertIn("linked-note\tseen\tactive\trefresh", guard_text)
+        self.assertIn("gone-skill\tseen\tremoved\tseed", guard_text)
+        self.assertIn("hand-only\thand precondition\tactive\thand", guard_text)
+        self.assertNotIn("diff empty", first.getvalue())
+        files = {
+            path: path.read_bytes()
+            for path in self.data.rglob("*")
+            if path.is_file()
+        }
+        second = StringIO()
+        with redirect_stdout(second):
+            again = self._refresh()
+        self.assertEqual(again, 0)
+        self.assertEqual(second.getvalue().strip(), "diff empty")
+        self.assertEqual(
+            files,
+            {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()},
+        )
+
+    def test_refresh_keeps_the_other_source(self):
+        self._write_skill(self.skills / "plain-note", "plain-note", "Write one plain note.")
+        self.assertEqual(self._refresh(["--source", "pinned"]), 0)
+        self.assertEqual(self._refresh(["--source", "installed"]), 0)
+        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
+        self.assertIn("plain-note\tcursor\tpinned\t", index)
+        self.assertIn("plain-note\tcursor\tinstalled\t", index)
+
+    def test_refresh_refuses_the_reference_folder(self):
+        sample = self.data / "reference" / "skills" / "sample"
+        self._write_skill(sample, "sample-skill", "Leave this file.")
+        before = sample.joinpath("SKILL.md").read_bytes()
+        index_before = (self.data / "index" / "skills.tsv").read_bytes()
+        code = check.main(
+            ["refresh", "--root", str(self.data / "reference" / "skills"), "--data", str(self.data)]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(sample.joinpath("SKILL.md").read_bytes(), before)
+        self.assertEqual((self.data / "index" / "skills.tsv").read_bytes(), index_before)
+
+    def test_refresh_asks_for_a_harness_when_the_root_has_none(self):
+        bare = Path(self.tmp.name) / "skills-plain"
+        self._write_skill(bare / "plain-note", "plain-note", "Write one plain note.")
+        before = (self.data / "index" / "skills.tsv").read_bytes()
+        code = check.main(["refresh", "--root", str(bare), "--data", str(self.data)])
+        self.assertEqual(code, 2)
+        self.assertEqual((self.data / "index" / "skills.tsv").read_bytes(), before)
+
+    def test_default_command_checks_the_repo(self):
+        self.assertEqual(check.main([]), 0)
+
+    def test_unknown_command_is_refused(self):
+        self.assertEqual(check.main(["nope"]), 2)
 
 
 class RootTest(unittest.TestCase):

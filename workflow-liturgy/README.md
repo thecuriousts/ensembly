@@ -20,7 +20,7 @@ An installed copy and a pinned repo copy can both be in the index. Different con
 | `prompts/refresh.prompt.md` | Steps that rebuild the index in any harness |
 | `reference/skills/` | Sample skill files. Read them. Do not write them. |
 | `MERGE-PATH.md` | How this router meets the flow stack |
-| `check.py` | Checks the tables against the schema |
+| `check.py` | Checks the tables. `refresh` writes the index and the rules |
 
 `origin` is `seed`, `refresh`, or `hand`. A refresh may add a row and may mark a row `removed`. It leaves a `hand` row unchanged. It does not delete rows.
 
@@ -28,7 +28,13 @@ The route record is a JSON object. Its fields are in `rules/schema.json`. An ope
 
 ## Refresh
 
-Copy `prompts/refresh.prompt.md` into the repo where you work. Run it in Cursor, Grok, Claude, or Codex. The prompt resolves skill roots from `rules/harness-map.tsv`. It follows symlinks. It skips names that end in `.bak`. Run it again after you install a skill. A second run with no file change must print an empty diff.
+Copy `prompts/refresh.prompt.md` into the repo where you work. Run it in Cursor, Grok, Claude, or Codex. The prompt resolves skill roots from `rules/harness-map.tsv`. For the fixed part, run:
+
+```bash
+python3 check.py refresh --root <skills root>
+```
+
+Pass every resolved root to that one command. Pass `--harness cursor`, `grok`, `claude`, or `codex` when the root path does not name the harness. The command follows symlinks. It skips a name that ends in `.bak`. It skips a directory named `reference`. It does not write `reference/`. A second run with no file change prints `diff empty`.
 
 ## Check
 
@@ -36,7 +42,8 @@ From this folder:
 
 ```bash
 python3 check.py
+python3 check.py refresh --root <skills root>
 python3 -m unittest test_check.py
 ```
 
-Both commands exit 0 when the tables match the schema.
+`python3 check.py` checks the tables and does not write them. It exits 0 when the tables match the schema. The refresh command writes `index/skills.tsv` and the rules files.

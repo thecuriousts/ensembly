@@ -2,6 +2,8 @@
 
 Copy this file into the repo where you work. Run it in that harness.
 
+Run `python3 check.py refresh --root <skills root>` to write the index and the rules.
+
 The `reference/` folder is a sample. Read it. Do not write in it.
 
 ## Steps
@@ -54,52 +56,67 @@ The `reference/` folder is a sample. Read it. Do not write in it.
 16. Keep each index row whose `source` is `reference`.
     Why: The sample rows are the baseline. A refresh must keep them.
 
-17. Add one guard row when the skill id is absent from the old index and from `rules/guards.tsv`.
-    Why: A skill already in the index already has a route, and a second row would change a stable file.
+17. Find each skill id that is absent from the old index.
+    Why: A new skill has no route row yet.
 
-18. Set `origin` to `refresh` on that new row.
+18. Skip that id when `rules/guards.tsv` already names it.
+    Why: A second row would change a stable file.
+
+19. Add one guard row for each remaining id.
+    Why: The walk needs a precondition before the skill loads.
+
+20. Set `origin` to `refresh` on that new row.
     Why: The next run can see that a refresh added the row.
 
-19. Set `status` to `active` on that new row.
+21. Set `status` to `active` on that new row.
     Why: An active row is one the walk may load.
 
-20. Set `precondition` to `seen` on that new row.
+22. Set `precondition` to `seen` on that new row.
     Why: The skill was found on disk. A person can replace the precondition later.
 
-21. Set `status` to `removed` on a rules row that names a missing skill id.
+23. Set `status` to `removed` on a rules row that names a missing skill id.
     Why: The missing skill stays visible. The row remains in the file.
 
-22. Set `status` back to `active` when that skill id is on disk again.
+24. Set `status` back to `active` when that skill id is on disk again.
     Why: A returned skill can be loaded. The same row is reused.
 
-23. Keep every existing rules row in its file.
+25. Keep every existing rules row in its file.
     Why: A deleted row hides a hand edit and hides a removal.
 
-24. Leave a row whose `origin` is `hand` unchanged.
+26. Leave a row whose `origin` is `hand` unchanged.
     Why: A hand edit is a decision. A refresh must keep that decision.
 
-25. Write `index/skills.tsv` and the rules files you changed.
-    Why: The next run reads those files.
+27. Run `python3 check.py refresh --root <skills root>`.
+    Why: The command writes the index and the rules. It keeps a hand row.
 
-26. Run steps 1 through 25 again when no skill file has changed.
-    Why: The second result must match the first. A drift means the steps are unstable.
+28. Pass `--harness` with the harness name when the root path does not name it.
+    Why: The index row must name cursor, grok, claude, or codex.
 
-27. Print the diff of `index/skills.tsv` and the rules files.
+29. Add `--root` again for each other resolved root.
+    Why: A second command sees only its own root and drops the first root.
+
+30. Run the same command again when no skill file has changed.
+    Why: The second result must match the first.
+
+31. Stop when the second result differs from the first.
+    Why: A drift means the steps are unstable.
+
+32. Read the diff the command prints.
     Why: A person needs to see added rows and rows marked removed.
 
-28. Treat a non-empty second diff as a failed refresh.
+33. Treat a non-empty second diff as a failed refresh.
     Why: A second run with no new skill file must match the first run.
 
-29. Write one route record as one JSON object when you choose a route.
+34. Write one route record as one JSON object when you choose a route.
     Why: Ensembly stores that object in its memory layer.
 
-30. Copy the record fields from `rules/schema.json` into that object.
+35. Copy the record fields from `rules/schema.json` into that object.
     Why: A stable shape is what the memory layer can keep.
 
-31. Set `host` to `laptop-1`, `laptop-2`, or `mac-mini`.
+36. Set `host` to `laptop-1`, `laptop-2`, or `mac-mini`.
     Why: The record uses a host alias. A real host name stays out of the file.
 
-32. Set `retries` to 0, 1, or 2.
+37. Set `retries` to 0, 1, or 2.
     Why: The walk may retry a failed precondition twice. The third failure stops the walk.
 
 ## Done when

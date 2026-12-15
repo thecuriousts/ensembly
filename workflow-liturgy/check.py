@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Validate liturgy tables and apply one refresh pass.
 
-The tables are data. This script checks them. It does not start a service
-and it does not write the reference folder.
+The tables are data. `python3 check.py` checks them and does not write them.
+`python3 check.py refresh --root <skills root>` writes the index and the rules.
+The script does not start a service and it does not write the reference folder.
 """
 
 from __future__ import annotations
 
+import argparse
+import difflib
 import hashlib
 import json
 import re
@@ -159,6 +162,199 @@ def refresh_rules(rows, present_ids, skill_fields, make_row, new_ids=None):
 def new_skill_ids(old_rows, found_rows):
     old_ids = {row["id"] for row in old_rows}
     return {row["id"] for row in found_rows} - old_ids
+
+
+def _collapse(text):
+    return " ".join(str(text).replace("\t", " ").split())
+
+
+def _frontmatter(text):
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    data = {}
+    index = 1
+    folds = {">", "|", ">-", "|-", ">+", "|+"}
+    while index < len(lines):
+        line = lines[index]
+        if line.strip() == "---":
+            break
+        if not line or line[0] in " \t#-" or ":" not in line:
+            index += 1
+            continue
+        key, _, raw = line.partition(":")
+        raw = raw.strip()
+        if raw in folds:
+            index += 1
+            chunks = []
+            while index < len(lines) and lines[index].strip() != "---":
+                if lines[index][:1] not in " \t" and lines[index].strip() != "":
+                    break
+                chunks.append(lines[index].strip())
+                index += 1
+            data[key.strip()] = _collapse(" ".join(chunks))
+            continue
+        data[key.strip()] = raw.strip("\"'")
+        index += 1
+    return data
+
+
+def _infer_harness(path):
+    hints = {
+        ".cursor": "cursor",
+        ".grok": "grok",
+        ".claude": "claude",
+        ".codex": "codex",
+        ".agents": "codex",
+    }
+    found = []
+    for part in Path(path).parts:
+        name = hints.get(part)
+        if name and name not in found:
+            found.append(name)
+    if len(found) == 1:
+        return found[0]
+    return None
+
+
+def _under_reference(data_root, skills_root):
+    try:
+        rel = Path(skills_root).resolve().relative_to(Path(data_root).resolve())
+    except (OSError, ValueError):
+        return False
+    return bool(rel.parts) and rel.parts[0] == "reference"
+
+
+def _iter_skill_files(root):
+    seen = set()
+
+    def walk(directory):
+        try:
+            real = directory.resolve()
+        except OSError:
+            return
+        if real in seen or directory.name == "reference" or directory.name.endswith(".bak"):
+            return
+        seen.add(real)
+        try:
+            children = sorted(directory.iterdir(), key=lambda item: item.name)
+        except OSError:
+            return
+        for child in children:
+            if child.name.endswith(".bak") or child.name == "reference":
+                continue
+            if child.is_dir():
+                yield from walk(child)
+                continue
+            if child.is_file() and child.name == "SKILL.md":
+                rel = child.relative_to(root).as_posix()
+                if rel.startswith("/") or ".." in rel.split("/"):
+                    continue
+                yield child, rel
+
+    yield from walk(root)
+
+
+def discover_skills(skills_root, harness, source):
+    rows = []
+    for path, rel in _iter_skill_files(Path(skills_root)):
+        meta = _frontmatter(path.read_text(encoding="utf-8"))
+        skill_id = str(meta.get("name", "")).strip()
+        description = _collapse(meta.get("description", ""))
+        if not ID_TEXT.fullmatch(skill_id):
+            raise ValueError(f"bad-id: {rel}")
+        if description == "":
+            raise ValueError(f"bad-description: {skill_id}")
+        rows.append(
+            {
+                "id": skill_id,
+                "harness": harness,
+                "source": source,
+                "path": rel,
+                "description": description,
+                "triggers": skill_id,
+                "content_hash": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+        )
+    return rows
+
+
+def _render_tsv(columns, rows):
+    lines = ["\t".join(columns)]
+    for row in rows:
+        cells = []
+        for column in columns:
+            cell = _collapse(row[column])
+            if cell == "":
+                raise ValueError(f"empty cell {column}")
+            cells.append(cell)
+        lines.append("\t".join(cells))
+    return "\n".join(lines) + "\n"
+
+
+def _file_diff(label, old, new):
+    if old == new:
+        return []
+    lines = [label]
+    for item in difflib.ndiff(old.splitlines(), new.splitlines()):
+        if item.startswith("+ ") or item.startswith("- "):
+            lines.append(item[0] + item[2:])
+    return lines
+
+
+def _guard_row(skill_id):
+    return {
+        "skill": skill_id,
+        "precondition": "seen",
+        "status": "active",
+        "origin": "refresh",
+    }
+
+
+def apply_refresh(data_root, roots, source):
+    data_root = Path(data_root)
+    found = []
+    for skills_root, harness in roots:
+        skills_root = Path(skills_root)
+        if _under_reference(data_root, skills_root):
+            raise ValueError("reference is read-only: reference/")
+        if not skills_root.is_dir():
+            raise ValueError("missing-root")
+        found.extend(discover_skills(skills_root, harness, source))
+    loaded = {}
+    for name in TABLES:
+        path = data_root / TABLES[name]["file"]
+        loaded[name] = (
+            path.read_text(encoding="utf-8"),
+            parse_tsv(path.read_text(encoding="utf-8"), TABLES[name]["columns"]),
+        )
+    old_skills = loaded["skills"][1]
+    new_ids = new_skill_ids(old_skills, found)
+    held = [dict(row) for row in old_skills if row["source"] not in ("reference", source)]
+    base = [row for row in old_skills if row["source"] in ("reference", source)]
+    index_rows = refresh_index(base, found) + held
+    index_rows.sort(key=lambda item: (item["id"], item["harness"], item["source"], item["path"]))
+    present = {row["id"] for row in index_rows}
+    fields = {
+        "forests": ["entry_skill"],
+        "entries": ["entry_skill"],
+        "next": ["from_skill", "to_skill"],
+        "guards": ["skill"],
+    }
+    updated = {"skills": index_rows}
+    for name, skill_fields in fields.items():
+        maker = _guard_row if name == "guards" else None
+        updated[name] = refresh_rules(loaded[name][1], present, skill_fields, maker, new_ids)
+    diffs = []
+    for name in ("skills", "forests", "entries", "next", "guards"):
+        spec = TABLES[name]
+        new_text = _render_tsv(spec["columns"], updated[name])
+        old_text = loaded[name][0]
+        diff = _file_diff(spec["file"], old_text, new_text)
+        if diff:
+            (data_root / spec["file"]).write_text(new_text, encoding="utf-8")
+            diffs.extend(diff)
+    return diffs
 
 
 def refresh_index(old_rows, found_rows):
@@ -354,13 +550,56 @@ def validate_root(root):
     return findings
 
 
-def main():
-    root = Path(__file__).resolve().parent
+def _check(root):
     findings = validate_root(root)
     for item in findings:
         print(item)
     print(f"findings {len(findings)}")
     return 1 if findings else 0
+
+
+def run_refresh(argv):
+    parser = argparse.ArgumentParser(prog="python3 check.py refresh")
+    parser.add_argument("--root", action="append", required=True)
+    parser.add_argument("--data")
+    parser.add_argument("--harness", choices=HARNESSES)
+    parser.add_argument("--source", choices=("installed", "pinned"), default="installed")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    data = Path(args.data) if args.data else Path(__file__).resolve().parent
+    roots = []
+    for item in args.root:
+        path = Path(item)
+        if _under_reference(data, path):
+            print("reference is read-only: reference/", file=sys.stderr)
+            return 1
+        harness = args.harness or _infer_harness(path)
+        if harness is None:
+            print("pass --harness cursor, grok, claude, or codex", file=sys.stderr)
+            return 2
+        roots.append((path, harness))
+    try:
+        diffs = apply_refresh(data, roots, args.source)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if diffs:
+        print("\n".join(diffs))
+    else:
+        print("diff empty")
+    return 0
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+    if not args:
+        return _check(Path(__file__).resolve().parent)
+    if args[0] != "refresh":
+        print("usage: python3 check.py [refresh --root <skills root>]", file=sys.stderr)
+        return 2
+    return run_refresh(args[1:])
 
 
 if __name__ == "__main__":

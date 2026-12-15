@@ -6,6 +6,10 @@ This folder is a sample. The refresh prompt reads it and does not write it.
 
 Copied from [p10ns11y/skills](https://github.com/p10ns11y/skills) commit `f847d7347d411525c9f92c665681c40b65427022` (2026-12-15). Each `SKILL.md` here matches that blob byte for byte. The upstream license is MIT. These copies keep the upstream text.
 
+## Links inside a skill
+
+Only `SKILL.md` was copied for each reference skill. A link in that file to `references/` or `scripts/` does not resolve in this folder. Open those paths in [p10ns11y/skills](https://github.com/p10ns11y/skills/tree/f847d7347d411525c9f92c665681c40b65427022) at `f847d734`.
+
 ## Left out
 
 These paths are in the pin and are not copied here.
