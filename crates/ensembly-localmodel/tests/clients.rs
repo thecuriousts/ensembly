@@ -234,3 +234,36 @@ fn the_default_timeout_is_one_global_value_from_config() {
         assert!(Registry::parse(&text).is_err(), "should refuse {bad}");
     }
 }
+
+#[test]
+fn more_embeddings_than_inputs_are_malformed() {
+    let reply = json!({"data": [{"embedding": [1.0]}, {"embedding": [2.0]}, {"embedding": [3.0]}]});
+    let server = FakeServer::start(move |_| Reply::ok(&reply.to_string()));
+    let registry = registry(&server.endpoint());
+
+    let result = embed(
+        &registry.services()[0],
+        &["a", "b"],
+        EmbedKind::Document,
+        "",
+        TIMEOUT,
+    );
+
+    assert!(matches!(result, Err(HttpError::Malformed)), "{result:?}");
+}
+
+#[test]
+fn extra_rerank_rows_that_repeat_an_index_are_refused() {
+    // Three rows for two documents: the length check refuses this before the rows are read.
+    let reply = json!({"results": [
+        {"index": 0, "score": 0.9},
+        {"index": 1, "score": 0.1},
+        {"index": 0, "score": 0.5},
+    ]});
+    let server = FakeServer::start(move |_| Reply::ok(&reply.to_string()));
+    let registry = registry(&server.endpoint());
+
+    let result = rerank(&registry.services()[0], "q", &["a", "b"], TIMEOUT);
+
+    assert!(matches!(result, Err(HttpError::Malformed)), "{result:?}");
+}

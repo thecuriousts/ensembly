@@ -112,7 +112,8 @@ pub fn embed(
 /// # Errors
 ///
 /// Returns an [`HttpError`] for a transport failure, or `Malformed` when an index is out of
-/// range, repeated or missing, or a score is not a number.
+/// range or missing, or a score is not a number. A repeated index is refused by the
+/// count check together with the missing-index check.
 pub fn rerank(
     service: &Service,
     query: &str,
@@ -133,8 +134,8 @@ pub fn rerank(
             .ok_or(HttpError::Malformed)?;
         let score = row["score"].as_f64().ok_or(HttpError::Malformed)?;
         match scores.get_mut(index) {
-            Some(slot @ None) => *slot = Some(score),
-            _ => return Err(HttpError::Malformed),
+            Some(slot) => *slot = Some(score),
+            None => return Err(HttpError::Malformed),
         }
     }
     scores
