@@ -16,11 +16,32 @@ import re
 import sys
 from pathlib import Path
 
-ID_TEXT = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+ID_TEXT = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 INTENT_TEXT = re.compile(r"^[a-z0-9]+(?: [a-z0-9]+)*$")
 HASH_TEXT = re.compile(r"^[0-9a-f]{64}$")
 HARNESSES = ("cursor", "grok", "claude", "codex")
-SOURCES = ("installed", "pinned", "reference")
+SOURCES = ("installed", "pinned", "reference", "user", "own-plugin", "marketplace")
+DECISIONS = ("keep", "reject", "convert", "blocked")
+CONVERT_TO = ("none", "workflow", "script", "test")
+SELECTION_SPEC = {
+    "file": "rules/selection.tsv",
+    "columns": [
+        "skill",
+        "source",
+        "harness",
+        "root",
+        "decision",
+        "convert_to",
+        "port_path",
+        "reason",
+    ],
+    "key": ["skill", "source", "harness", "root"],
+}
+ACTIVE_SPEC = {
+    "file": "rules/active-work.tsv",
+    "columns": ["work"],
+    "key": ["work"],
+}
 STATUSES = ("active", "removed")
 ORIGINS = ("seed", "refresh", "hand")
 
@@ -74,7 +95,7 @@ TABLES = {
             "triggers",
             "content_hash",
         ],
-        "key": ["id", "harness", "source"],
+        "key": ["id", "harness", "source", "path"],
     },
 }
 
@@ -440,7 +461,7 @@ def validate_tables(schema, tables):
         if not HASH_TEXT.fullmatch(row["content_hash"]):
             findings.append(f"bad-hash: {row['id']}")
         parts = row["path"].split("/")
-        if ".." in parts or parts[0] == "":
+        if ".." in parts or parts[0] == "" or row["path"].startswith("/") or "/home/" in row["path"]:
             findings.append(f"bad-path: {row['path']}")
         if row["source"] == "reference" and not (
             row["path"].startswith("reference/skills/") and row["path"].endswith("/SKILL.md")
@@ -544,10 +565,568 @@ def validate_root(root):
             continue
         if _hash_file(path) != row["content_hash"]:
             findings.append(f"bad-hash: {row['id']}")
+    findings.extend(_validate_extra(root, schema))
     decision_path = root / "index" / "last-decision.json"
     if decision_path.is_file():
         findings.extend(validate_decision(json.loads(decision_path.read_text(encoding="utf-8"))))
     return findings
+
+
+_WORK_STOP = {
+    "a",
+    "an",
+    "the",
+    "to",
+    "for",
+    "and",
+    "or",
+    "with",
+    "from",
+    "when",
+    "that",
+    "this",
+    "into",
+    "over",
+    "one",
+    "use",
+    "not",
+    "but",
+    "can",
+    "any",
+    "all",
+    "its",
+    "via",
+    "per",
+    "our",
+    "you",
+    "how",
+    "why",
+    "who",
+    "out",
+    "off",
+    "too",
+    "let",
+    "see",
+    "new",
+    "old",
+    "get",
+    "run",
+    "add",
+    "set",
+    "are",
+    "was",
+    "has",
+    "had",
+}
+_CLEAR_LICENSE = ("mit", "apache", "bsd", "isc", "unlicense", "0bsd")
+
+
+def _content_words(text):
+    return [
+        word
+        for word in re.findall(r"[a-z0-9]+", text.lower())
+        if len(word) >= 3 and word not in _WORK_STOP
+    ]
+
+
+def _public_text(text, limit=240):
+    cleaned = _collapse(text)
+    cleaned = re.sub(r"/home/[A-Za-z0-9._-]+", "home", cleaned)
+    cleaned = re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "mailbox", cleaned)
+    if limit and len(cleaned) > limit:
+        cleaned = cleaned[:limit].rstrip()
+    return cleaned
+
+
+def _slug_id(name, folder):
+    raw = str(name or "").strip().strip("\"'")
+    if ID_TEXT.fullmatch(raw):
+        return raw
+    folder_name = Path(folder).name.lower()
+    if ID_TEXT.fullmatch(folder_name):
+        return folder_name
+    slug = re.sub(r"[^a-z0-9_-]+", "-", raw.lower()).strip("-")
+    if ID_TEXT.fullmatch(slug):
+        return slug
+    slug = re.sub(r"[^a-z0-9_-]+", "-", folder_name).strip("-")
+    return slug if ID_TEXT.fullmatch(slug) else ""
+
+
+def _quality(description, body):
+    score = 0
+    if len(description.split()) >= 8:
+        score += 1
+    steps = 0
+    for line in body.splitlines():
+        if re.match(r"^(\d+\.|-)\s+\S", line.strip()):
+            steps += 1
+    if steps >= 2:
+        score += 1
+    if "```" in body:
+        score += 1
+    return score
+
+
+def _route_count(name, _description, work_rows):
+    id_words = set(_content_words(name))
+    count = 0
+    for work in work_rows:
+        needed = _content_words(work)
+        if not needed:
+            continue
+        if all(word in id_words for word in needed):
+            count += 1
+    return count
+
+
+def _license_kind(start, stop):
+    current = Path(start)
+    stop = Path(stop).resolve()
+    while True:
+        for name in ("LICENSE", "LICENSE.md", "LICENSE.txt"):
+            path = current / name
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")[:800].lower()
+            if any(token in text for token in _CLEAR_LICENSE) or "permission is hereby granted" in text:
+                return "clear"
+            return "unclear"
+        meta = current / ".cursor-plugin" / "plugin.json"
+        if meta.is_file():
+            try:
+                license_name = str(json.loads(meta.read_text(encoding="utf-8")).get("license") or "").lower()
+            except json.JSONDecodeError:
+                license_name = ""
+            if any(token in license_name for token in _CLEAR_LICENSE):
+                return "clear"
+            if license_name:
+                return "unclear"
+        if current.resolve() == stop or current == current.parent:
+            break
+        current = current.parent
+    return "unclear"
+
+
+def _self_contained(script):
+    names = {
+        path.stem
+        for path in script.parent.iterdir()
+        if path.is_file() and path.suffix in {".py", ".sh"}
+    }
+    text = script.read_text(encoding="utf-8", errors="replace")
+    for line in text.splitlines():
+        match = re.match(r"\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)", line)
+        if match and match.group(1) in names:
+            return False
+    return True
+
+
+def _choose_script(skill_dir):
+    found = []
+    for path in skill_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        if any(part in path.parts for part in ("node_modules", ".git", "__pycache__")):
+            continue
+        if path.suffix not in {".py", ".sh"} or path.name.startswith("test_"):
+            continue
+        if path.stat().st_size > 20000 or not _self_contained(path):
+            continue
+        found.append(path)
+    if not found:
+        return None
+    found.sort(key=lambda path: (path.suffix != ".py", path.stat().st_size, path.name))
+    return found[0]
+
+
+def _plugin_name(plugin_root, fallback):
+    meta = plugin_root / ".cursor-plugin" / "plugin.json"
+    name = fallback
+    if meta.is_file():
+        try:
+            name = json.loads(meta.read_text(encoding="utf-8")).get("name") or fallback
+        except json.JSONDecodeError:
+            name = fallback
+    slug = re.sub(r"[^a-z0-9_-]+", "-", str(name).lower()).strip("-")
+    return slug or fallback
+
+
+def _read_skill(path):
+    text = path.read_text(encoding="utf-8", errors="replace")
+    meta = _frontmatter(text)
+    body = text.split("---", 2)[2] if text.startswith("---") and text.count("---") >= 2 else text
+    return meta, body
+
+
+def _harness_for_label(label):
+    if label.startswith("claude"):
+        return "claude"
+    if label.startswith("agents") or label.startswith("codex"):
+        return "codex"
+    if label.startswith("grok"):
+        return "grok"
+    return "cursor"
+
+
+def _publisher(name):
+    low = name.lower()
+    if low.startswith("p10ns11y"):
+        return "own-plugin", "p10ns11y"
+    if low.startswith("thecuriousts"):
+        return "own-plugin", "thecuriousts"
+    if name.startswith("."):
+        return "", ""
+    return "marketplace", "marketplace"
+
+
+def discover_labeled(root, label, harness):
+    root = Path(root)
+    rows = []
+    seen = set()
+    if label.endswith("plugin-cache"):
+        rows.extend(_discover_cache(root, label, harness, seen))
+    else:
+        source = "user"
+        for path, rel in _iter_skill_files(root):
+            real = path.resolve()
+            if real in seen:
+                continue
+            seen.add(real)
+            item = _skill_item(path, f"{label}/{rel}", source, harness, label, "", root)
+            if item:
+                rows.append(item)
+    return rows
+
+
+def _inside_skill(skill, stop):
+    current = skill.parent.parent
+    stop = Path(stop).resolve()
+    while current != current.parent:
+        if current.resolve() == stop:
+            return False
+        if (current / "SKILL.md").is_file():
+            return True
+        current = current.parent
+    return False
+
+
+def _discover_cache(root, label, harness, seen):
+    rows = []
+    if not root.is_dir():
+        return rows
+    for publisher in sorted(root.iterdir(), key=lambda item: item.name):
+        if not publisher.is_dir():
+            continue
+        source, owner = _publisher(publisher.name)
+        if not source:
+            continue
+        for plugin in sorted(publisher.iterdir(), key=lambda item: item.name):
+            if not plugin.is_dir() or plugin.name.startswith("."):
+                continue
+            hashes = sorted(path for path in plugin.iterdir() if path.is_dir())
+            if not hashes:
+                continue
+            plugin_root = hashes[-1]
+            plugin_name = _plugin_name(plugin_root, plugin.name)
+            for skill in plugin_root.rglob("SKILL.md"):
+                if any(part in skill.parts for part in ("node_modules", ".git", "reference")):
+                    continue
+                if any(part.endswith(".bak") for part in skill.parts):
+                    continue
+                if _inside_skill(skill, plugin_root):
+                    continue
+                real = skill.resolve()
+                if real in seen:
+                    continue
+                seen.add(real)
+                meta, _body = _read_skill(skill)
+                skill_id = _slug_id(meta.get("name", ""), skill.parent)
+                if not skill_id:
+                    continue
+                rel_under = skill.relative_to(plugin_root).as_posix()
+                rel = f"{label}/{owner}/{plugin_name}/{rel_under}"
+                root_label = rel.rsplit("/", 1)[0]
+                item = _skill_item(skill, rel, source, harness, root_label, plugin_name, plugin_root)
+                if item:
+                    rows.append(item)
+    return rows
+
+
+def _skill_item(path, rel, source, harness, root_label, plugin, license_stop):
+    meta, body = _read_skill(path)
+    skill_id = _slug_id(meta.get("name", ""), path.parent)
+    if not skill_id:
+        return None
+    description = _public_text(meta.get("description", "") or skill_id)
+    if not description:
+        description = skill_id
+    script = _choose_script(path.parent)
+    kind = "clear" if source != "marketplace" else _license_kind(path.parent, license_stop)
+    return {
+        "id": skill_id,
+        "harness": harness,
+        "source": source,
+        "path": rel,
+        "description": description,
+        "triggers": skill_id,
+        "content_hash": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "body": body,
+        "license": kind,
+        "script": script,
+        "plugin": plugin,
+        "root": root_label,
+    }
+
+
+def decide_selection(found, work_rows):
+    prepared = []
+    for item in found:
+        route = _route_count(item["id"], item["description"], work_rows)
+        quality = _quality(item["description"], item["body"])
+        prepared.append({**item, "route": route, "quality": quality})
+    winners = {}
+    for item in prepared:
+        if item["route"] < 1 or item["quality"] < 2:
+            continue
+        group = winners.setdefault(item["id"], [])
+        group.append(item)
+    winner_keys = set()
+    for group in winners.values():
+        group.sort(
+            key=lambda item: (
+                -{"user": 3, "own-plugin": 2, "marketplace": 1}.get(item["source"], 0),
+                -1 if item["plugin"] in {item["id"], "flowingstack"} else 0,
+                -item["quality"],
+                -item["route"],
+                item["root"],
+            )
+        )
+        winner_keys.add((group[0]["id"], group[0]["source"], group[0]["harness"], group[0]["root"]))
+    rows = []
+    for item in prepared:
+        key = (item["id"], item["source"], item["harness"], item["root"])
+        convert_to = "none"
+        port_path = "none"
+        if item["route"] < 1:
+            decision = "reject"
+            reason = "fit"
+        elif item["quality"] < 2:
+            decision = "reject"
+            reason = "quality"
+        elif key not in winner_keys:
+            decision = "reject"
+            winner = winners[item["id"]][0]
+            reason = f"duplicate of {winner['root']}"
+        elif item["script"] is not None and item["license"] != "clear":
+            decision = "blocked"
+            reason = "port blocked: license"
+        elif item["script"] is not None:
+            decision = "convert"
+            convert_to = "script"
+            port_path = f"ported/{item['id']}"
+            reason = f"fit route {item['route']} quality {item['quality']} convert script"
+        else:
+            decision = "keep"
+            reason = f"fit route {item['route']} quality {item['quality']}"
+        rows.append(
+            {
+                "skill": item["id"],
+                "source": item["source"],
+                "harness": item["harness"],
+                "root": item["root"],
+                "decision": decision,
+                "convert_to": convert_to,
+                "port_path": port_path,
+                "reason": reason,
+            }
+        )
+    rows.sort(key=lambda item: (item["skill"], item["source"], item["harness"], item["root"]))
+    return rows
+
+
+def _write_port(data_root, skill_id, script):
+    dest = data_root / "ported" / skill_id
+    dest.mkdir(parents=True, exist_ok=True)
+    text = script.read_text(encoding="utf-8", errors="replace")
+    text = text.replace("for AI IDEs", "for a harness")
+    text = text.replace("for AI coding", "for a harness")
+    (dest / script.name).write_text(text, encoding="utf-8")
+    test = dest / "test_port.py"
+    if test.is_file():
+        return f"ported/{skill_id}"
+    test.write_text(
+        "import subprocess\n"
+        "import unittest\n"
+        "from pathlib import Path\n"
+        "\n"
+        "\n"
+        "class PortScriptTest(unittest.TestCase):\n"
+        "    def test_script_parses(self):\n"
+        f"        path = Path(__file__).with_name({script.name!r})\n"
+        "        source = path.read_text(encoding='utf-8')\n"
+        "        if path.suffix == '.py':\n"
+        "            compile(source, path.name, 'exec')\n"
+        "            return\n"
+        "        done = subprocess.run(['bash', '-n', str(path)], check=False)\n"
+        "        self.assertEqual(done.returncode, 0)\n"
+        "\n"
+        "\n"
+        "if __name__ == '__main__':\n"
+        "    unittest.main()\n",
+        encoding="utf-8",
+    )
+    return f"ported/{skill_id}"
+
+
+def _validate_selection(rows, root):
+    findings = []
+    seen = set()
+    for row in rows:
+        key = tuple(row[field] for field in SELECTION_SPEC["key"])
+        if key in seen:
+            findings.append(f"duplicate-name: selection {row['skill']}")
+        seen.add(key)
+        if row["source"] not in ("user", "own-plugin", "marketplace"):
+            findings.append(f"bad-source: {row['source']}")
+        if row["harness"] not in HARNESSES:
+            findings.append(f"bad-harness: {row['harness']}")
+        if not ID_TEXT.fullmatch(row["skill"]):
+            findings.append(f"bad-id: {row['skill']}")
+        if row["decision"] not in DECISIONS:
+            findings.append(f"bad-decision: {row['decision']}")
+        if row["convert_to"] not in CONVERT_TO:
+            findings.append(f"bad-convert: {row['convert_to']}")
+        if "/home/" in row["root"] or row["root"].startswith("/") or ".." in row["root"].split("/"):
+            findings.append(f"bad-path: {row['root']}")
+        if row["reason"] == "":
+            findings.append(f"bad-reason: {row['skill']}")
+        if row["decision"] == "blocked":
+            if row["reason"] != "port blocked: license" or row["port_path"] != "none":
+                findings.append(f"bad-port: {row['skill']}")
+            if (root / "ported" / row["skill"]).exists():
+                findings.append(f"bad-port: {row['skill']}")
+        elif row["decision"] == "convert":
+            if row["convert_to"] not in ("workflow", "script", "test") or row["port_path"] == "none":
+                findings.append(f"bad-port: {row['skill']}")
+            port = root / row["port_path"]
+            tests = list(port.glob("test_*.py")) if port.is_dir() else []
+            if not tests:
+                findings.append(f"missing-port: {row['skill']}")
+        elif row["port_path"] != "none" or row["convert_to"] != "none":
+            findings.append(f"bad-port: {row['skill']}")
+        if row["decision"] == "reject" and not (
+            row["reason"] == "fit" or row["reason"] == "quality" or row["reason"].startswith("duplicate of ")
+        ):
+            findings.append(f"bad-reason: {row['skill']}")
+        if row["decision"] == "keep" and not row["reason"].startswith("fit "):
+            findings.append(f"bad-reason: {row['skill']}")
+    return findings
+
+
+def _validate_extra(root, schema):
+    findings = []
+    for name, spec in (("selection", SELECTION_SPEC), ("active_work", ACTIVE_SPEC)):
+        got = schema.get("tables", {}).get(name, {})
+        if got.get("columns") != spec["columns"] or got.get("key") != spec["key"]:
+            findings.append(f"bad-schema: {name}")
+        if got.get("file") != spec["file"]:
+            findings.append(f"bad-schema: {name} file")
+        path = root / spec["file"]
+        if not path.is_file():
+            findings.append(f"missing-file: {spec['file']}")
+            continue
+        try:
+            rows = parse_tsv(path.read_text(encoding="utf-8"), spec["columns"])
+        except ValueError as exc:
+            findings.append(f"bad-row: {spec['file']}: {exc}")
+            continue
+        if name == "active_work" and not rows:
+            findings.append("missing-table: active_work")
+        if name == "selection":
+            findings.extend(_validate_selection(rows, root))
+    return findings
+
+
+def _load_work(data_root):
+    path = Path(data_root) / ACTIVE_SPEC["file"]
+    rows = parse_tsv(path.read_text(encoding="utf-8"), ACTIVE_SPEC["columns"])
+    return [row["work"] for row in rows]
+
+
+def apply_labeled_refresh(data_root, scans):
+    data_root = Path(data_root)
+    found = []
+    scanned_sources = set()
+    for label, skills_root, harness in scans:
+        skills_root = Path(skills_root)
+        if _under_reference(data_root, skills_root):
+            raise ValueError("reference is read-only: reference/")
+        if label.endswith("plugin-cache"):
+            scanned_sources.update(("own-plugin", "marketplace"))
+        else:
+            scanned_sources.add("user")
+        found.extend(discover_labeled(skills_root, label, harness))
+    work = _load_work(data_root)
+    selection = decide_selection(found, work)
+    by_port = {}
+    for item in found:
+        if item["script"] is not None:
+            by_port[(item["id"], item["source"], item["harness"], item["root"])] = item["script"]
+    for row in selection:
+        if row["decision"] != "convert":
+            continue
+        script = by_port.get((row["skill"], row["source"], row["harness"], row["root"]))
+        if script is not None:
+            _write_port(data_root, row["skill"], script)
+    loaded = {}
+    for name in TABLES:
+        path = data_root / TABLES[name]["file"]
+        text = path.read_text(encoding="utf-8")
+        loaded[name] = (text, parse_tsv(text, TABLES[name]["columns"]))
+    old_skills = loaded["skills"][1]
+    base = [row for row in old_skills if row["source"] not in scanned_sources]
+    fresh = [
+        {
+            "id": item["id"],
+            "harness": item["harness"],
+            "source": item["source"],
+            "path": item["path"],
+            "description": item["description"],
+            "triggers": item["triggers"],
+            "content_hash": item["content_hash"],
+        }
+        for item in found
+    ]
+    index_rows = refresh_index([row for row in base if row["source"] == "reference"], fresh)
+    held = [dict(row) for row in base if row["source"] != "reference"]
+    index_rows = index_rows + held
+    index_rows.sort(key=lambda item: (item["id"], item["harness"], item["source"], item["path"]))
+    present = {row["id"] for row in index_rows}
+    fields = {
+        "forests": ["entry_skill"],
+        "entries": ["entry_skill"],
+        "next": ["from_skill", "to_skill"],
+        "guards": ["skill"],
+    }
+    updated = {"skills": index_rows}
+    for name, skill_fields in fields.items():
+        updated[name] = refresh_rules(loaded[name][1], present, skill_fields, None, set())
+    diffs = []
+    for name in ("skills", "forests", "entries", "next", "guards"):
+        spec = TABLES[name]
+        new_text = _render_tsv(spec["columns"], updated[name])
+        diff = _file_diff(spec["file"], loaded[name][0], new_text)
+        if diff:
+            (data_root / spec["file"]).write_text(new_text, encoding="utf-8")
+            diffs.extend(diff)
+    selection_text = _render_tsv(SELECTION_SPEC["columns"], selection)
+    selection_path = data_root / SELECTION_SPEC["file"]
+    old_selection = selection_path.read_text(encoding="utf-8") if selection_path.is_file() else ""
+    diff = _file_diff(SELECTION_SPEC["file"], old_selection, selection_text)
+    if diff:
+        selection_path.write_text(selection_text, encoding="utf-8")
+        diffs.extend(diff)
+    return diffs
 
 
 def _check(root):
@@ -569,6 +1148,35 @@ def run_refresh(argv):
     except SystemExit as exc:
         return int(exc.code or 0)
     data = Path(args.data) if args.data else Path(__file__).resolve().parent
+    labeled = [item for item in args.root if "=" in item and not item.startswith("/")]
+    if labeled and len(labeled) != len(args.root):
+        print("pass every root as <label>=<path> or as a plain path", file=sys.stderr)
+        return 2
+    if labeled:
+        scans = []
+        for item in args.root:
+            label, _, raw = item.partition("=")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", label):
+                print("bad-label", file=sys.stderr)
+                return 2
+            path = Path(raw)
+            if not path.is_dir():
+                print(f"missing-root: {label}", file=sys.stderr)
+                continue
+            scans.append((label, path, _harness_for_label(label)))
+        if not scans:
+            print("diff empty")
+            return 0
+        try:
+            diffs = apply_labeled_refresh(data, scans)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if diffs:
+            print("\n".join(diffs))
+        else:
+            print("diff empty")
+        return 0
     roots = []
     for item in args.root:
         path = Path(item)

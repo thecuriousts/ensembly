@@ -3,10 +3,12 @@
 The tables are the router. These tests name the failures the check must catch.
 """
 
+import importlib.util
 import json
 import shutil
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -419,6 +421,114 @@ class RootTest(unittest.TestCase):
             )
             findings = check.validate_root(root)
             self.assertTrue(any(item.startswith("bad-hash:") for item in findings))
+
+
+class LabeledRefreshTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name) / "liturgy"
+        shutil.copytree(ROOT / "rules", self.data / "rules")
+        shutil.copytree(ROOT / "index", self.data / "index")
+        (self.data / "rules" / "active-work.tsv").write_text(
+            "work\nnote route\ncount lines\nmeasure lines\n",
+            encoding="utf-8",
+        )
+        self.user = ROOT / "fixtures" / "cursor-user"
+        self.cache = Path(self.tmp.name) / "cache"
+        shutil.copytree(ROOT / "fixtures" / "cursor-plugin-cache", self.cache)
+        blocked = self.cache / "cursor-public" / "measure-plugin" / "abc"
+        skill = blocked / "skills" / "measure-lines"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\n"
+            "name: measure-lines\n"
+            "description: Write a workflow that measures lines in one block of text.\n"
+            "---\n\n"
+            "1. Read the text.\n"
+            "2. Measure the lines.\n",
+            encoding="utf-8",
+        )
+        (skill / "scripts").mkdir()
+        (skill / "scripts" / "measure_lines.py").write_text(
+            "def measure_lines(text):\n    return len(text.splitlines())\n",
+            encoding="utf-8",
+        )
+        (blocked / ".cursor-plugin").mkdir()
+        (blocked / ".cursor-plugin" / "plugin.json").write_text(
+            '{"name": "measure-lines"}\n',
+            encoding="utf-8",
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_three_sources_are_decided_and_the_second_run_is_empty(self):
+        argv = [
+            "refresh",
+            "--data",
+            str(self.data),
+            "--root",
+            f"cursor-user={self.user}",
+            "--root",
+            f"cursor-plugin-cache={self.cache}",
+        ]
+        first = StringIO()
+        with redirect_stdout(first):
+            code = check.main(argv)
+        self.assertEqual(code, 0, first.getvalue())
+        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
+        selection = (self.data / "rules" / "selection.tsv").read_text(encoding="utf-8")
+        self.assertIn("note-route\tcursor\tuser\t", index)
+        self.assertIn("note-route\tcursor\town-plugin\t", index)
+        self.assertIn("count-lines\tcursor\tmarketplace\t", index)
+        self.assertIn("note-route\tuser\tcursor\tcursor-user\tkeep\t", selection)
+        self.assertIn("duplicate of cursor-user", selection)
+        self.assertIn(
+            "count-lines\tmarketplace\tcursor\t"
+            "cursor-plugin-cache/marketplace/count-lines/skills/count-lines\t"
+            "convert\tscript\tported/count-lines\t",
+            selection,
+        )
+        self.assertIn("measure-lines\tmarketplace\tcursor\t", selection)
+        self.assertIn("port blocked: license", selection)
+        self.assertNotIn("/home/", index)
+        self.assertNotIn("/home/", selection)
+        port = self.data / "ported" / "count-lines" / "count_lines.py"
+        self.assertTrue(port.is_file())
+        self.assertFalse((self.data / "ported" / "measure-lines").exists())
+        spec = importlib.util.spec_from_file_location("count_lines", port)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(module.count_lines("a\nb\n"), 2)
+        files = {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()}
+        second = StringIO()
+        with redirect_stdout(second):
+            again = check.main(argv)
+        self.assertEqual(again, 0)
+        self.assertEqual(second.getvalue().strip(), "diff empty")
+        self.assertEqual(
+            files,
+            {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()},
+        )
+
+    def test_a_missing_root_is_named_and_not_invented(self):
+        argv = [
+            "refresh",
+            "--data",
+            str(self.data),
+            "--root",
+            f"claude-user={self.tmp.name}/missing-skills",
+            "--root",
+            f"cursor-user={self.user}",
+        ]
+        err = StringIO()
+        with redirect_stdout(StringIO()):
+            with redirect_stderr(err):
+                code = check.main(argv)
+        self.assertEqual(code, 0)
+        self.assertIn("missing-root: claude-user", err.getvalue())
+        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
+        self.assertNotIn("claude-user/", index)
 
 
 if __name__ == "__main__":
