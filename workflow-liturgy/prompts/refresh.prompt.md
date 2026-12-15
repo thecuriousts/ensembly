@@ -2,7 +2,7 @@
 
 Copy this file into the repo where you work. Run it in that harness.
 
-Run `python3 check.py refresh --root <skills root>` to write the index and the rules.
+The command writes the index, the selection table, and a port. You do not edit an installed skill.
 
 The `reference/` folder is a sample. Read it. Do not write in it.
 
@@ -11,118 +11,151 @@ The `reference/` folder is a sample. Read it. Do not write in it.
 1. Read `rules/harness-map.tsv`.
    Why: The harness row names the roots. One fixed path will miss a skill.
 
-2. Select the row for the harness you are running.
-   Why: Each harness keeps its skills in its own roots.
+2. Read `rules/active-work.tsv`.
+   Why: Those rows are the work a skill must fit.
 
-3. Resolve every root named in that install rule.
-   Why: A rule can name more than one root. Search each root.
+3. Resolve every root named in the install rule.
+   Why: A rule can name user skills, bot skills, and the plugin cache.
 
-4. Walk each root from its top directory.
-   Why: A skill can sit in a nested folder.
+4. Include marketplace plugins that sit in the plugin cache.
+   Why: A useful skill can come from a marketplace plugin.
 
-5. Follow each symlink to its target.
-   Why: An installed skill is often a link to the real file.
+5. Give each root a harness-relative label.
+   Why: A committed path must not contain a home directory.
 
-6. Skip a file whose name ends in `.bak`.
-   Why: A backup is an old copy. Leave it out of the index.
+6. Use `cursor-user` for the Cursor user skills directory.
+   Why: The label names the root. The absolute path stays on the machine.
 
-7. Skip a directory named `reference`.
-   Why: That folder is the sample. A refresh must leave it unchanged.
+7. Use `cursor-plugin-cache` for the Cursor plugin cache.
+   Why: That cache holds own plugins and marketplace plugins.
 
-8. Open each `SKILL.md` you find.
-   Why: The file is the skill. The folder name can be wrong.
+8. Use `claude-user`, `agents-user`, or `cursor-project` for those roots.
+   Why: Each label names one harness root.
 
-9. Read the `name` field.
-   Why: The route uses that name as the skill id.
+9. Do not write a home path, a username, or a host name.
+   Why: The index is committed. Those values do not belong in it.
 
-10. Read the `description` field.
-    Why: The harness matches the intent to that description.
+10. Run `python3 check.py refresh --root <label>=<path>` once per root.
+    Why: One command scans every root and writes one result.
 
-11. Set `triggers` to the skill id.
-    Why: A shared word in two descriptions would make one intent match two skills.
+11. Read `missing-root: <label>` on stderr as an absent root.
+    Why: A missing directory is a fact. Do not guess its skills.
 
-12. Add one extra trigger token only when no other skill uses it.
-    Why: The check flags a trigger that two skill ids share.
+12. Do not invent rows for a missing root.
+    Why: An invented row would describe a skill that is not installed.
 
-13. Hash the file bytes with SHA-256.
-    Why: The hash shows when an installed copy and a pinned copy differ.
+13. Leave each installed skill and each installed plugin unchanged.
+    Why: A port is a copy. The original stays where the harness installed it.
 
-14. Write one index row for the installed copy.
-    Why: The index is the list the harness reads first.
-
-15. Write one more index row when the repo has a pinned copy of that skill.
-    Why: The two copies can differ. Keep both rows.
-
-16. Keep each index row whose `source` is `reference`.
+14. Keep every index row whose source is `reference`.
     Why: The sample rows are the baseline. A refresh must keep them.
 
-17. Find each skill id that is absent from the old index.
-    Why: A new skill has no route row yet.
+15. Index each found skill as `user`, `own-plugin`, or `marketplace`.
+    Why: The selection table needs the source of every copy.
 
-18. Skip that id when `rules/guards.tsv` already names it.
-    Why: A second row would change a stable file.
+16. Treat a publisher named `p10ns11y` or `thecuriousts` as `own-plugin`.
+    Why: Those publishers are the owner's plugins.
 
-19. Add one guard row for each remaining id.
-    Why: The walk needs a precondition before the skill loads.
+17. Treat every other publisher in the plugin cache as `marketplace`.
+    Why: The rest of the cache is marketplace plugins.
 
-20. Set `origin` to `refresh` on that new row.
-    Why: The next run can see that a refresh added the row.
+18. Select a skill whose id contains every word of one work row.
+    Why: Fit is a check against `rules/active-work.tsv`, not a guess.
 
-21. Set `status` to `active` on that new row.
-    Why: An active row is one the walk may load.
+19. Count a word of three letters or more.
+    Why: Short words such as "map" are part of a skill id.
 
-22. Set `precondition` to `seen` on that new row.
-    Why: The skill was found on disk. A person can replace the precondition later.
+20. Ignore a word on the stop list inside the checker.
+    Why: Words such as "the" and "for" do not identify a skill.
 
-23. Set `status` to `removed` on a rules row that names a missing skill id.
-    Why: The missing skill stays visible. The row remains in the file.
+21. Require a description of at least eight words.
+    Why: A short description is not enough instruction to load.
 
-24. Set `status` back to `active` when that skill id is on disk again.
-    Why: A returned skill can be loaded. The same row is reused.
+22. Require two ordered steps or one fenced code block.
+    Why: A skill with no steps and no example is weak.
 
-25. Keep every existing rules row in its file.
-    Why: A deleted row hides a hand edit and hides a removal.
+23. Reject a skill that matches no work row.
+    Why: The reason is `fit`.
 
-26. Leave a row whose `origin` is `hand` unchanged.
-    Why: A hand edit is a decision. A refresh must keep that decision.
+24. Reject a skill that fails the quality test.
+    Why: The reason is `quality`.
 
-27. Run `python3 check.py refresh --root <skills root>`.
-    Why: The command writes the index and the rules. It keeps a hand row.
+25. Keep one copy when the same skill id fits more than once.
+    Why: The harness should load one skill for one intent.
 
-28. Pass `--harness` with the harness name when the root path does not name it.
-    Why: The index row must name cursor, grok, claude, or codex.
+26. Prefer a `user` copy over an `own-plugin` copy.
+    Why: The user copy is the one the operator placed.
 
-29. Add `--root` again for each other resolved root.
-    Why: A second command sees only its own root and drops the first root.
+27. Prefer an `own-plugin` copy over a `marketplace` copy.
+    Why: The owner's plugin outranks a marketplace copy of the same id.
 
-30. Run the same command again when no skill file has changed.
+28. Prefer the `flowingstack` plugin when the source rank is equal.
+    Why: That plugin is the flow stack the operator already runs.
+
+29. Reject each other copy as `duplicate of <winner root>`.
+    Why: The winner root is a label, not a home path.
+
+30. Keep the winner when its skill folder has no self-contained script.
+    Why: The decision is `keep`. The skill stays a skill.
+
+31. Convert the winner when that folder holds one `.py` or `.sh` file.
+    Why: A self-contained script can run without the rest of the plugin.
+
+32. Skip a script larger than 20000 bytes.
+    Why: A large script is not a small port.
+
+33. Skip a script that imports a sibling file in its folder.
+    Why: A sibling import is not self-contained.
+
+34. Read the license before you copy a marketplace skill.
+    Why: A clear license is MIT, Apache, BSD, ISC, Unlicense, or 0BSD.
+
+35. Treat a user skill and an own-plugin skill as licensed to the owner.
+    Why: The owner already holds those copies.
+
+36. Record `port blocked: license` when a marketplace license is unclear.
+    Why: An unclear license stops the copy. Use that exact reason.
+
+37. Do not copy a skill whose license is unclear.
+    Why: No file under `ported/` may exist for a blocked skill.
+
+38. Write a clear port under `ported/<skill-id>/`.
+    Why: The port lives in workflow-liturgy. The installed skill stays put.
+
+39. Keep the upstream license notice beside the copied script.
+    Why: A clear license still requires its notice on the copy.
+
+40. Add a test that runs for that port.
+    Why: A port is done only when its test passes.
+
+41. Write every decision in `rules/selection.tsv`.
+    Why: The table is the record of keep, reject, convert, and blocked.
+
+42. Do not add a guard row for every indexed skill.
+    Why: The seed guards stay. Hundreds of new guards would hide them.
+
+43. Run the same refresh command again.
     Why: The second result must match the first.
 
-31. Stop when the second result differs from the first.
+44. Stop when the second result differs from the first.
     Why: A drift means the steps are unstable.
 
-32. Read the diff the command prints.
-    Why: A person needs to see added rows and rows marked removed.
-
-33. Treat a non-empty second diff as a failed refresh.
-    Why: A second run with no new skill file must match the first run.
-
-34. Write one route record as one JSON object when you choose a route.
+45. Write one route record as one JSON object when you choose a route.
     Why: Ensembly stores that object in its memory layer.
 
-35. Copy the record fields from `rules/schema.json` into that object.
-    Why: A stable shape is what the memory layer can keep.
-
-36. Set `host` to `laptop-1`, `laptop-2`, or `mac-mini`.
+46. Set `host` to `laptop-1`, `laptop-2`, or `mac-mini`.
     Why: The record uses a host alias. A real host name stays out of the file.
 
-37. Set `retries` to 0, 1, or 2.
-    Why: The walk may retry a failed precondition twice. The third failure stops the walk.
+47. Set `retries` to 0, 1, or 2.
+    Why: The walk may retry a failed precondition twice.
 
 ## Done when
 
-- `index/skills.tsv` has one row per skill id for each source you found.
-- A second run with no file change prints an empty diff.
+- `index/skills.tsv` has one row for each skill you found, plus the reference rows.
+- `rules/selection.tsv` has one decision and a reason for each found skill.
+- A missing root is named and has no invented rows.
+- Each convert row has a passing test under `ported/<skill-id>/`.
+- A blocked row has the reason `port blocked: license` and no port directory.
+- A second run with no file change prints `diff empty`.
 - `reference/` has the same files as before the run.
-- A row whose `origin` is `hand` is still present and unchanged.
-- The route record uses a host alias and a retry count of at most 2.
+- No committed path contains a home directory, a username, or a host name.
