@@ -1,0 +1,6 @@
+{
+  "suite": "AES-256-GCM+SHA256-KDF; KEM-law=ML-KEM-768 (peram-vault)",
+  "nonce_hex": "4ca4b31c8c307b18512033ea",
+  "ciphertext_hex": "cdb5c808a1320a0ea8637cb3d96b31c95bd11da0eec9541caeb1dbbb1e50c336191b6bebf4ff93",
+  "key_fingerprint": "1841f091284d0a66"
+}

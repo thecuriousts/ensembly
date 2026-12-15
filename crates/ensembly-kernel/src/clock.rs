@@ -587,7 +587,6 @@ fn sample_cancelled(cancel: &AtomicBool) -> bool {
     cancel.load(Ordering::Acquire)
 }
 
-#[allow(clippy::collapsible_if)]
 fn sample_now(
     opts: &SampleOpts<'_>,
     cancel: &AtomicBool,

@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use ensembly_agents::local_checks::{
     fixture_root_from, live_models_enabled, replay_checker, CheckFailure, CheckSuccess,
-    FallbackReason, LocalChecker, RecordedSet, RuntimeKind, FIXTURE_ROOT,
+    FallbackReason, LocalChecker, RecordedSet, FIXTURE_ROOT,
 };
 use serde_json::{json, Value};
 use std::io::{self, Read};
@@ -304,15 +304,4 @@ fn print_result(result: Result<Value, Value>) -> Result<()> {
         bail!("local check failed");
     }
     Ok(())
-}
-
-// Silence unused import in some rustc versions when Replay is only in docs.
-#[allow(dead_code)]
-fn _runtime_kinds() -> [RuntimeKind; 4] {
-    [
-        RuntimeKind::LlamaCpp,
-        RuntimeKind::Mlx,
-        RuntimeKind::Cloud,
-        RuntimeKind::Replay,
-    ]
 }

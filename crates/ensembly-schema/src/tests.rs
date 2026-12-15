@@ -1,13 +1,6 @@
-#[cfg(feature = "opportunity-finder")]
-use super::pack::PackRefLine;
 use super::*;
 use serde_json::json;
 use std::path::Path;
-
-#[cfg(feature = "opportunity-finder")]
-use super::audit::AuditLine;
-#[cfg(feature = "opportunity-finder")]
-use super::ledger::LedgerRowLine;
 
 #[cfg(feature = "opportunity-finder")]
 const PACK: &str = concat!(
@@ -352,7 +345,7 @@ fn checked_in_pack_schema_matches_types() {
         env!("CARGO_MANIFEST_DIR"),
         "/../ensembly-opportunity-finder/schemas/pack-ref.v1.json"
     );
-    match_schema_at(path, schemars::schema_for!(PackRefLine));
+    match_schema_at(path, line_schema::<PackRef>("PackRefLine"));
 }
 
 #[cfg(feature = "opportunity-finder")]
@@ -364,12 +357,25 @@ fn checked_in_opportunity_schema_matches_types() {
     );
     match_schema_at(
         &format!("{root}/schemas/ledger-row.v1.json"),
-        schemars::schema_for!(LedgerRowLine),
+        line_schema::<LedgerRow>("LedgerRowLine"),
     );
     match_schema_at(
         &format!("{root}/schemas/company-audit.v1.json"),
-        schemars::schema_for!(AuditLine),
+        line_schema::<Audit>("AuditLine"),
     );
+}
+
+#[cfg(feature = "opportunity-finder")]
+fn line_schema<T: schemars::JsonSchema>(title: &str) -> schemars::schema::RootSchema {
+    let mut root = schemars::schema_for!(T);
+    let v =
+        schemars::gen::SchemaGenerator::default().subschema_for::<crate::version_one::VersionOne>();
+    root.schema.metadata().title = Some(title.into());
+    let object = root.schema.object();
+    object.properties.insert("v".into(), v);
+    object.required.insert("v".into());
+    object.additional_properties = Some(Box::new(schemars::schema::Schema::Bool(false)));
+    root
 }
 
 fn match_schema_at(path: &str, schema: schemars::schema::RootSchema) {
@@ -392,10 +398,10 @@ fn version_two_fails_line_schema() {
     for (rel, schema) in [
         (
             LEDGER_V1,
-            schema_value(schemars::schema_for!(LedgerRowLine)),
+            schema_value(line_schema::<LedgerRow>("LedgerRowLine")),
         ),
-        (AUDIT_V1, schema_value(schemars::schema_for!(AuditLine))),
-        (PACK_V1, schema_value(schemars::schema_for!(PackRefLine))),
+        (AUDIT_V1, schema_value(line_schema::<Audit>("AuditLine"))),
+        (PACK_V1, schema_value(line_schema::<PackRef>("PackRefLine"))),
     ] {
         assert_eq!(schema["properties"]["v"]["const"], json!(1), "{rel}");
         let line = first(rel).replacen("\"v\":1", "\"v\":2", 1);
@@ -413,15 +419,15 @@ fn schema_value(schema: schemars::schema::RootSchema) -> serde_json::Value {
 fn line_fields_match_body_types() {
     same_fields(
         schema_value(schemars::schema_for!(LedgerRow)),
-        schema_value(schemars::schema_for!(LedgerRowLine)),
+        schema_value(line_schema::<LedgerRow>("LedgerRowLine")),
     );
     same_fields(
         schema_value(schemars::schema_for!(Audit)),
-        schema_value(schemars::schema_for!(AuditLine)),
+        schema_value(line_schema::<Audit>("AuditLine")),
     );
     same_fields(
         schema_value(schemars::schema_for!(PackRef)),
-        schema_value(schemars::schema_for!(PackRefLine)),
+        schema_value(line_schema::<PackRef>("PackRefLine")),
     );
 }
 

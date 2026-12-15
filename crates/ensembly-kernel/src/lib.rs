@@ -23,6 +23,7 @@ pub mod life_state;
 pub mod memory_sink;
 pub mod msg_bus;
 pub mod paths;
+mod pqseal;
 pub mod privacy;
 pub mod pulse_core;
 pub mod pulse_index;
@@ -34,7 +35,7 @@ pub mod store;
 pub mod trigger;
 pub mod turn;
 pub mod uncertainty_dive;
-pub mod vault;
+mod vault;
 mod write_guard;
 pub mod writer;
 #[cfg(feature = "opportunity-finder")]
@@ -103,7 +104,7 @@ pub use turn::{
     ChannelPulseIr, ContextFrame, FocusItem, FocusPlan, ScheduleSlot, CHANNEL_IR_VERSION,
 };
 pub use uncertainty_dive::{plan_dive, DiveReport, DEFAULT_PROBE_BUDGET, DIVE_IR_VERSION};
-pub use vault::{export_denied_for_class, seal, unseal, SealedBlob, VAULT_SUITE};
+pub use vault::{export_denied_for_class, reseal, seal, unseal, SealedBlob, VAULT_SUITE};
 pub use writer::{KernelWriter, WriterError};
 #[cfg(feature = "opportunity-finder")]
 pub use writer_decision::DecisionWriteReceipt;

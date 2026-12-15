@@ -1,7 +1,7 @@
 //! Context-aware ranking → FocusPlan (one next body + one next auth + digital).
 //! Pure; portable from ensembly turn selectNext* semantics.
 
-use chrono::{DateTime, NaiveTime, Timelike, Utc};
+use chrono::{DateTime, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -541,11 +541,6 @@ pub fn context_at(now: DateTime<Utc>, location: Option<&str>) -> ContextFrame {
         timezone_label: "local".into(),
         location_label: location.map(str::to_string),
     }
-}
-
-#[allow(dead_code)]
-fn _naive_unused() -> NaiveTime {
-    NaiveTime::from_hms_opt(0, 0, 0).unwrap()
 }
 
 #[cfg(test)]
