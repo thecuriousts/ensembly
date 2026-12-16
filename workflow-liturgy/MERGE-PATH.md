@@ -25,7 +25,7 @@ flowchart LR
   record --> memory["ensembly memory"]
 ```
 
-A later route row may name `flowingstack` as one skill id. That id is one node on the liturgy walk. `flowMachine` supplies the stage walk for that node. Ensembly stores the route record. This folder stays free of Ensembly imports.
+The `flowingstack plan` row names `flowingstack` as the entry skill. The walk is flowingstack, then intelli-route, then task-contract. `flowMachine` supplies the stage walk for that node. Ensembly stores the route record. This folder stays free of Ensembly imports.
 
 ## Proof before a merge
 

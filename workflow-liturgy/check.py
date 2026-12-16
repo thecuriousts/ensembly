@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Validate liturgy tables and apply one refresh pass.
+"""Validate liturgy tables, route one intent, and apply one refresh pass.
 
 The tables are data. `python3 check.py` checks them and does not write them.
+`python3 check.py route --intent <text>` prints one route record.
 `python3 check.py refresh --root <skills root>` writes the index and the rules.
 The script does not start a service and it does not write the reference folder.
 """
@@ -98,6 +99,14 @@ TABLES = {
         "key": ["id", "harness", "source", "path"],
     },
 }
+
+HASH_FILES = (
+    "rules/forests.tsv",
+    "rules/entries.tsv",
+    "rules/next.tsv",
+    "index/skills.tsv",
+)
+DIRECT_HARNESS = "direct-harness"
 
 MIN_SCHEMA = {
     "walk": {
@@ -375,6 +384,7 @@ def apply_refresh(data_root, roots, source):
         if diff:
             (data_root / spec["file"]).write_text(new_text, encoding="utf-8")
             diffs.extend(diff)
+    diffs.extend(sync_index_hash(data_root))
     return diffs
 
 
@@ -394,6 +404,67 @@ def refresh_index(old_rows, found_rows):
 
 def _active(rows):
     return [row for row in rows if row.get("status", "active") == "active"]
+
+
+def _walk_from(entry, next_rows):
+    walk = [entry]
+    current = entry
+    seen = {entry}
+    active = _active(next_rows)
+    while True:
+        options = [row for row in active if row["from_skill"] == current]
+        if len(options) != 1:
+            break
+        nxt = options[0]["to_skill"]
+        if nxt == "stop" or nxt in seen:
+            break
+        walk.append(nxt)
+        seen.add(nxt)
+        current = nxt
+    return walk
+
+
+def route_intent(tables, intent, index_hash, host="laptop-1"):
+    words = set(re.findall(r"[a-z0-9]+", intent.lower()))
+    matches = []
+    for row in _active(tables["entries"]):
+        tokens = _tokens(row["intent_pattern"])
+        if tokens and tokens <= words:
+            matches.append(row)
+    intent_text = _collapse(intent)
+    if not matches:
+        return (
+            {
+                "kind": "liturgy-route",
+                "host": host,
+                "intent": intent_text,
+                "forest": DIRECT_HARNESS,
+                "entry": DIRECT_HARNESS,
+                "walk": [DIRECT_HARNESS],
+                "summit": "fell back to the direct harness route",
+                "retries": 0,
+                "index_hash": index_hash,
+                "fallback": DIRECT_HARNESS,
+            },
+            "fallback",
+        )
+    matches.sort(key=lambda row: (-len(_tokens(row["intent_pattern"])), row["intent_pattern"]))
+    chosen = matches[0]
+    forest = next(row for row in _active(tables["forests"]) if row["forest"] == chosen["forest"])
+    return (
+        {
+            "kind": "liturgy-route",
+            "host": host,
+            "intent": intent_text,
+            "forest": chosen["forest"],
+            "entry": chosen["entry_skill"],
+            "walk": _walk_from(chosen["entry_skill"], tables["next"]),
+            "summit": forest["summit_proof"],
+            "retries": 0,
+            "index_hash": index_hash,
+        },
+        "match",
+    )
 
 
 def _tokens(pattern):
@@ -530,6 +601,44 @@ def _hash_file(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def routing_index_hash(root):
+    root = Path(root)
+    digest = hashlib.sha256()
+    for rel in HASH_FILES:
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update((root / rel).read_bytes())
+    return digest.hexdigest()
+
+
+def index_hash_findings(root):
+    root = Path(root)
+    findings = []
+    for rel in HASH_FILES:
+        if not (root / rel).is_file():
+            findings.append(f"missing-file: {rel}")
+    path = root / "index" / "index_hash"
+    if not path.is_file():
+        findings.append("missing-file: index/index_hash")
+    if findings:
+        return findings
+    stored = path.read_text(encoding="utf-8").strip()
+    if stored != routing_index_hash(root):
+        findings.append("stale-index: index_hash")
+    return findings
+
+
+def sync_index_hash(root):
+    root = Path(root)
+    path = root / "index" / "index_hash"
+    new = routing_index_hash(root) + "\n"
+    old = path.read_text(encoding="utf-8") if path.is_file() else ""
+    diff = _file_diff("index/index_hash", old, new)
+    if diff:
+        path.write_text(new, encoding="utf-8")
+    return diff
+
+
 def validate_root(root):
     root = Path(root)
     schema_path = root / "rules" / "schema.json"
@@ -566,6 +675,7 @@ def validate_root(root):
         if _hash_file(path) != row["content_hash"]:
             findings.append(f"bad-hash: {row['id']}")
     findings.extend(_validate_extra(root, schema))
+    findings.extend(index_hash_findings(root))
     decision_path = root / "index" / "last-decision.json"
     if decision_path.is_file():
         findings.extend(validate_decision(json.loads(decision_path.read_text(encoding="utf-8"))))
@@ -1126,7 +1236,40 @@ def apply_labeled_refresh(data_root, scans):
     if diff:
         selection_path.write_text(selection_text, encoding="utf-8")
         diffs.extend(diff)
+    diffs.extend(sync_index_hash(data_root))
     return diffs
+
+
+def _load_tables(root):
+    tables = {}
+    for name, spec in TABLES.items():
+        tables[name] = parse_tsv((root / spec["file"]).read_text(encoding="utf-8"), spec["columns"])
+    return tables
+
+
+def run_route(argv):
+    parser = argparse.ArgumentParser(prog="python3 check.py route")
+    parser.add_argument("--intent", required=True)
+    parser.add_argument("--host", choices=HOST_ALIAS, default="laptop-1")
+    parser.add_argument("--data")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    data = Path(args.data) if args.data else Path(__file__).resolve().parent
+    findings = validate_root(data)
+    if findings:
+        for item in findings:
+            print(item)
+        print(f"findings {len(findings)}")
+        return 1
+    stored = (data / "index" / "index_hash").read_text(encoding="utf-8").strip()
+    record, how = route_intent(_load_tables(data), args.intent, stored, args.host)
+    print(json.dumps(record, indent=2))
+    if how == "fallback":
+        print("fell back to the direct harness route", file=sys.stderr)
+        return 3
+    return 0
 
 
 def _check(root):
@@ -1204,10 +1347,15 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if not args:
         return _check(Path(__file__).resolve().parent)
-    if args[0] != "refresh":
-        print("usage: python3 check.py [refresh --root <skills root>]", file=sys.stderr)
-        return 2
-    return run_refresh(args[1:])
+    if args[0] == "refresh":
+        return run_refresh(args[1:])
+    if args[0] == "route":
+        return run_route(args[1:])
+    print(
+        "usage: python3 check.py [refresh --root <skills root> | route --intent <text>]",
+        file=sys.stderr,
+    )
+    return 2
 
 
 if __name__ == "__main__":

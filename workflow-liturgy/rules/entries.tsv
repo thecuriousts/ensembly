@@ -10,3 +10,4 @@ write skill	authoring	author-workflow-skill	active	seed
 verify workflow	verify	verification-cockpit	active	seed
 read repository	specialized	explore-repo-readonly	active	seed
 harvest transcripts	harvest	cursor-transcript-harvest	active	seed
+flowingstack plan	flow	flowingstack	active	seed
