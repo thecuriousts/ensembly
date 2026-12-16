@@ -19,6 +19,7 @@ An installed copy and a pinned repo copy can both be in the index. Different con
 | `rules/active-work.tsv` | Work phrases a skill id must contain before it is selected |
 | `rules/selection.tsv` | Skill, source, decision, port path, and the reason |
 | `index/skills.tsv` | Skill id, harness, source, path, description, triggers, and content hash |
+| `index/index_hash` | Hash of the route tables and the skill index. The checker compares it in process |
 | `prompts/refresh.prompt.md` | Steps that discover roots, select skills, and port a script |
 | `ported/` | A copied script and its test. The installed skill stays in place |
 | `reference/skills/` | Sample skill files. Read them. Do not write them. |
@@ -45,6 +46,16 @@ A path stored in the index is the label plus the skill path. It is not a home pa
 
 A plain `--root <skills root>` still indexes one skills tree as `installed` or `pinned`. Pass `--harness cursor`, `grok`, `claude`, or `codex` when that path does not name the harness.
 
+## Route
+
+From this folder:
+
+```bash
+python3 check.py route --intent "flowingstack plan" --host laptop-1
+```
+
+The command matches the intent to `rules/entries.tsv` and prints one route record. The record carries the hash stored in `index/index_hash`. Exit 0 is a table match. Exit 3 means the table had no row: the record names the direct harness route and says it fell back. Exit 1 means the index hash is stale or a named skill is missing. Fix the table, then refresh the hash.
+
 ## Check
 
 From this folder:
@@ -56,4 +67,4 @@ python3 -m unittest test_check.py
 python3 -m unittest discover -s ported -p 'test_*.py'
 ```
 
-`python3 check.py` checks the tables and does not write them. It exits 0 when the tables match the schema. The refresh command writes `index/skills.tsv` and the rules files.
+`python3 check.py` checks the tables and the stored index hash. It does not write them. It exits 0 when the tables match the schema and the hash. The refresh command writes `index/skills.tsv`, the rules files, and `index/index_hash`.

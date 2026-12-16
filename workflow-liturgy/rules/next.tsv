@@ -53,3 +53,6 @@ mvu-refactor-plan	move	src-tree-reorganize	active	seed
 src-tree-reorganize	summit	stop	active	seed
 cursor-transcript-harvest	summit	stop	active	seed
 tidy-commit-push	hand-ship	stop	active	hand
+flowingstack	route	intelli-route	active	seed
+intelli-route	contract	task-contract	active	seed
+task-contract	summit	stop	active	seed

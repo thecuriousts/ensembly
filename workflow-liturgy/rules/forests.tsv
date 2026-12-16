@@ -10,3 +10,4 @@ authoring	author-workflow-skill	Write, publish, or rename a skill.	The skill fil
 verify	verification-cockpit	Prove a shell workflow.	The verify command is named and the result is recorded.	active	seed
 specialized	explore-repo-readonly	Read a repository before a structural edit.	The report names the tree and names no write.	active	seed
 harvest	cursor-transcript-harvest	Collect harness transcripts into a tuning set.	The harvest note names the transcript set.	active	seed
+flow	flowingstack	Plan a flowingstack task on its own map.	The walk is flowingstack, then intelli-route, then task-contract.	active	seed

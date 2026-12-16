@@ -358,6 +358,7 @@ class RefreshCommandTest(unittest.TestCase):
             files,
             {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()},
         )
+        self.assertEqual(check.index_hash_findings(self.data), [])
 
     def test_refresh_keeps_the_other_source(self):
         self._write_skill(self.skills / "plain-note", "plain-note", "Write one plain note.")
@@ -510,6 +511,7 @@ class LabeledRefreshTest(unittest.TestCase):
             files,
             {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()},
         )
+        self.assertEqual(check.index_hash_findings(self.data), [])
 
     def test_a_missing_root_is_named_and_not_invented(self):
         argv = [
@@ -529,6 +531,133 @@ class LabeledRefreshTest(unittest.TestCase):
         self.assertIn("missing-root: claude-user", err.getvalue())
         index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
         self.assertNotIn("claude-user/", index)
+        self.assertEqual(check.index_hash_findings(self.data), [])
+
+
+def copy_liturgy(tmp):
+    dest = Path(tmp) / "liturgy"
+    shutil.copytree(ROOT, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    return dest
+
+
+def load_tables(root):
+    tables = {}
+    for name, spec in check.TABLES.items():
+        text = (Path(root) / spec["file"]).read_text(encoding="utf-8")
+        tables[name] = check.parse_tsv(text, spec["columns"])
+    return tables
+
+
+class RouteTest(unittest.TestCase):
+    def test_flowingstack_prompt_routes_from_the_table(self):
+        tables = load_tables(ROOT)
+        record, how = check.route_intent(tables, "flowingstack plan", "ab" * 32, "laptop-1")
+        self.assertEqual(how, "match")
+        self.assertEqual(record["forest"], "flow")
+        self.assertEqual(record["entry"], "flowingstack")
+        self.assertEqual(record["walk"], ["flowingstack", "intelli-route", "task-contract"])
+        self.assertEqual(record["retries"], 0)
+        self.assertEqual(record["index_hash"], "ab" * 32)
+        self.assertNotIn("fallback", record)
+        self.assertEqual(check.validate_decision(record), [])
+
+    def test_table_miss_returns_the_direct_harness_route(self):
+        tables = load_tables(ROOT)
+        for row in tables["skills"]:
+            row["description"] = "quarterly budget review for the greenhouse"
+            row["triggers"] = "quarterly|budget|review|greenhouse"
+        record, how = check.route_intent(
+            tables,
+            "quarterly budget review for the greenhouse",
+            "cd" * 32,
+            "laptop-2",
+        )
+        self.assertEqual(how, "fallback")
+        self.assertEqual(record["forest"], "direct-harness")
+        self.assertEqual(record["entry"], "direct-harness")
+        self.assertEqual(record["walk"], ["direct-harness"])
+        self.assertEqual(record["fallback"], "direct-harness")
+        self.assertEqual(record["host"], "laptop-2")
+        self.assertIn("fell back", record["summit"])
+        self.assertEqual(record["retries"], 0)
+        self.assertEqual(check.validate_decision(record), [])
+
+    def test_route_command_matches_flowingstack(self):
+        out = StringIO()
+        err = StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = check.main(["route", "--intent", "flowingstack plan", "--host", "laptop-1"])
+        self.assertEqual(code, 0, out.getvalue())
+        record = json.loads(out.getvalue())
+        self.assertEqual(record["walk"], ["flowingstack", "intelli-route", "task-contract"])
+        stored = (ROOT / "index" / "index_hash").read_text(encoding="utf-8").strip()
+        self.assertEqual(record["index_hash"], stored)
+        self.assertEqual(err.getvalue(), "")
+
+    def test_route_command_miss_exits_with_the_fallback(self):
+        out = StringIO()
+        err = StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = check.main(
+                ["route", "--intent", "quarterly budget review", "--host", "mac-mini"]
+            )
+        self.assertEqual(code, 3, out.getvalue())
+        record = json.loads(out.getvalue())
+        self.assertEqual(record["fallback"], "direct-harness")
+        self.assertEqual(record["walk"], ["direct-harness"])
+        self.assertEqual(record["host"], "mac-mini")
+        self.assertIn("fell back", err.getvalue())
+        self.assertNotIn("flowingstack", out.getvalue())
+
+    def test_stale_index_hash_fails_before_a_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            path = root / "index" / "index_hash"
+            text = path.read_text(encoding="utf-8")
+            flipped = ("0" if text[0] != "0" else "1") + text[1:]
+            path.write_text(flipped, encoding="utf-8")
+            self.assertIn("stale-index: index_hash", check.validate_root(root))
+            out = StringIO()
+            with redirect_stdout(out):
+                code = check.main(
+                    ["route", "--intent", "flowingstack plan", "--data", str(root)]
+                )
+            self.assertEqual(code, 1)
+            self.assertIn("stale-index: index_hash", out.getvalue())
+            self.assertNotIn('"walk"', out.getvalue())
+
+    def test_tampered_skill_index_fails_the_hash_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            path = root / "index" / "skills.tsv"
+            text = path.read_text(encoding="utf-8")
+            last = "0" if text[-2] == "1" else "1"
+            path.write_text(text[:-2] + last + text[-1], encoding="utf-8")
+            self.assertIn("stale-index: index_hash", check.validate_root(root))
+
+    def test_missing_skill_row_fails_before_a_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            path = root / "index" / "skills.tsv"
+            lines = [
+                line
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if not line.startswith("flowingstack\t")
+            ]
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            digest = check.routing_index_hash(root)
+            (root / "index" / "index_hash").write_text(digest + "\n", encoding="utf-8")
+            findings = check.validate_root(root)
+            self.assertTrue(any(item == "missing-skill: flowingstack" for item in findings))
+            self.assertNotIn("stale-index: index_hash", findings)
+            out = StringIO()
+            with redirect_stdout(out):
+                code = check.main(
+                    ["route", "--intent", "flowingstack plan", "--data", str(root)]
+                )
+            self.assertEqual(code, 1)
+            self.assertIn("missing-skill: flowingstack", out.getvalue())
+            self.assertNotIn('"walk"', out.getvalue())
 
 
 if __name__ == "__main__":

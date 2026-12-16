@@ -140,14 +140,14 @@ The `reference/` folder is a sample. Read it. Do not write in it.
 44. Stop when the second result differs from the first.
     Why: A drift means the steps are unstable.
 
-45. Write one route record as one JSON object when you choose a route.
-    Why: Ensembly stores that object in its memory layer.
+45. Run `python3 check.py route --intent <intent> --host <alias>`.
+    Why: The checker matches the table and prints the route record. It does not walk skill descriptions.
 
-46. Set `host` to `laptop-1`, `laptop-2`, or `mac-mini`.
-    Why: The record uses a host alias. A real host name stays out of the file.
+46. Store the printed JSON object when the command exits 0 or 3.
+    Why: Exit 3 means the table missed. The record names the direct harness route.
 
-47. Set `retries` to 0, 1, or 2.
-    Why: The walk may retry a failed precondition twice.
+47. Stop when the command exits 1.
+    Why: A stale index is a failed check. Do not run sha256sum and do not guess a skill.
 
 ## Done when
 
