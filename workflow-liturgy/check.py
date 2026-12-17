@@ -789,6 +789,40 @@ def _route_count(name, _description, work_rows):
     return count
 
 
+_AGENT_HOOKS_SCHEMA = "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json"
+
+
+def _json_object(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if isinstance(data, dict):
+        return data
+    return None
+
+
+def _manifest_file(directory):
+    directory = Path(directory)
+    cursor = directory / ".cursor-plugin" / "plugin.json"
+    if cursor.is_file():
+        return cursor
+    root = directory / "plugin.json"
+    if root.is_file():
+        return root
+    return None
+
+
+def _license_from_manifest(directory):
+    path = _manifest_file(directory)
+    if path is None:
+        return None
+    data = _json_object(path)
+    if data is None:
+        return ""
+    return str(data.get("license") or "").lower()
+
+
 def _license_kind(start, stop):
     current = Path(start)
     stop = Path(stop).resolve()
@@ -801,12 +835,8 @@ def _license_kind(start, stop):
             if any(token in text for token in _CLEAR_LICENSE) or "permission is hereby granted" in text:
                 return "clear"
             return "unclear"
-        meta = current / ".cursor-plugin" / "plugin.json"
-        if meta.is_file():
-            try:
-                license_name = str(json.loads(meta.read_text(encoding="utf-8")).get("license") or "").lower()
-            except json.JSONDecodeError:
-                license_name = ""
+        license_name = _license_from_manifest(current)
+        if license_name is not None:
             if any(token in license_name for token in _CLEAR_LICENSE):
                 return "clear"
             if license_name:
@@ -850,15 +880,28 @@ def _choose_script(skill_dir):
 
 
 def _plugin_name(plugin_root, fallback):
-    meta = plugin_root / ".cursor-plugin" / "plugin.json"
+    path = _manifest_file(plugin_root)
     name = fallback
-    if meta.is_file():
-        try:
-            name = json.loads(meta.read_text(encoding="utf-8")).get("name") or fallback
-        except json.JSONDecodeError:
-            name = fallback
+    if path is not None:
+        data = _json_object(path)
+        if data is not None:
+            name = data.get("name") or fallback
     slug = re.sub(r"[^a-z0-9_-]+", "-", str(name).lower()).strip("-")
     return slug or fallback
+
+
+def _hooks_line(plugin_root, plugin_name):
+    path = Path(plugin_root) / "hooks.json"
+    if not path.is_file():
+        return ""
+    data = _json_object(path)
+    if not data or data.get("$schema") != _AGENT_HOOKS_SCHEMA:
+        return ""
+    return f"hooks: {plugin_name} 1.1.0"
+
+
+def _is_cache_label(label):
+    return label.endswith("plugin-cache") or label.endswith("plugins-cache")
 
 
 def _read_skill(path):
@@ -892,9 +935,11 @@ def _publisher(name):
 def discover_labeled(root, label, harness):
     root = Path(root)
     rows = []
+    notes = []
     seen = set()
-    if label.endswith("plugin-cache"):
-        rows.extend(_discover_cache(root, label, harness, seen))
+    if _is_cache_label(label):
+        found, notes = _discover_cache(root, label, harness, seen)
+        rows.extend(found)
     else:
         source = "user"
         for path, rel in _iter_skill_files(root):
@@ -905,7 +950,7 @@ def discover_labeled(root, label, harness):
             item = _skill_item(path, f"{label}/{rel}", source, harness, label, "", root)
             if item:
                 rows.append(item)
-    return rows
+    return rows, notes
 
 
 def _inside_skill(skill, stop):
@@ -922,8 +967,9 @@ def _inside_skill(skill, stop):
 
 def _discover_cache(root, label, harness, seen):
     rows = []
+    notes = []
     if not root.is_dir():
-        return rows
+        return rows, notes
     for publisher in sorted(root.iterdir(), key=lambda item: item.name):
         if not publisher.is_dir():
             continue
@@ -938,6 +984,7 @@ def _discover_cache(root, label, harness, seen):
                 continue
             plugin_root = hashes[-1]
             plugin_name = _plugin_name(plugin_root, plugin.name)
+            added = 0
             for skill in plugin_root.rglob("SKILL.md"):
                 if any(part in skill.parts for part in ("node_modules", ".git", "reference")):
                     continue
@@ -959,7 +1006,12 @@ def _discover_cache(root, label, harness, seen):
                 item = _skill_item(skill, rel, source, harness, root_label, plugin_name, plugin_root)
                 if item:
                     rows.append(item)
-    return rows
+                    added += 1
+            if added:
+                line = _hooks_line(plugin_root, plugin_name)
+                if line:
+                    notes.append(line)
+    return rows, notes
 
 
 def _skill_item(path, rel, source, harness, root_label, plugin, license_stop):
@@ -1166,16 +1218,19 @@ def _load_work(data_root):
 def apply_labeled_refresh(data_root, scans):
     data_root = Path(data_root)
     found = []
+    notes = []
     scanned_sources = set()
     for label, skills_root, harness in scans:
         skills_root = Path(skills_root)
         if _under_reference(data_root, skills_root):
             raise ValueError("reference is read-only: reference/")
-        if label.endswith("plugin-cache"):
+        if _is_cache_label(label):
             scanned_sources.update(("own-plugin", "marketplace"))
         else:
             scanned_sources.add("user")
-        found.extend(discover_labeled(skills_root, label, harness))
+        found_rows, found_notes = discover_labeled(skills_root, label, harness)
+        found.extend(found_rows)
+        notes.extend(found_notes)
     work = _load_work(data_root)
     selection = decide_selection(found, work)
     by_port = {}
@@ -1237,7 +1292,7 @@ def apply_labeled_refresh(data_root, scans):
         selection_path.write_text(selection_text, encoding="utf-8")
         diffs.extend(diff)
     diffs.extend(sync_index_hash(data_root))
-    return diffs
+    return diffs, sorted(set(notes))
 
 
 def _load_tables(root):
@@ -1311,7 +1366,7 @@ def run_refresh(argv):
             print("diff empty")
             return 0
         try:
-            diffs = apply_labeled_refresh(data, scans)
+            diffs, notes = apply_labeled_refresh(data, scans)
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 1
@@ -1319,6 +1374,8 @@ def run_refresh(argv):
             print("\n".join(diffs))
         else:
             print("diff empty")
+        for note in notes:
+            print(note)
         return 0
     roots = []
     for item in args.root:
