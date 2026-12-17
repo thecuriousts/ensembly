@@ -59,94 +59,115 @@ The `reference/` folder is a sample. Read it. Do not write in it.
 17. Treat every other publisher in the plugin cache as `marketplace`.
     Why: The rest of the cache is marketplace plugins.
 
-18. Select a skill whose id contains every word of one work row.
+18. Read `plugin.json` at the plugin root when `.cursor-plugin/plugin.json` is absent.
+    Why: An Agent Plugins 1.1 package keeps its manifest at the plugin root.
+
+19. Prefer `.cursor-plugin/plugin.json` when both manifest files exist.
+    Why: Current cache rows keep the name from the Cursor manifest.
+
+20. Accept a root manifest with or without `$schema`.
+    Why: The checker needs the name and the license.
+
+21. Read the license from that same manifest for a marketplace plugin.
+    Why: A clear MIT license allows a port. An unclear license blocks the port.
+
+22. Keep skills in `skills/`.
+    Why: That is where an Agent Plugins package stores a skill.
+
+23. Print `hooks: <plugin> 1.1.0` when root `hooks.json` uses the Agent Plugins 1.1.0 schema.
+    Why: The line is refresh output. It is not a new index column.
+
+24. Use a cache label that ends in `plugin-cache` or `plugins-cache`.
+    Why: `cursor-plugin-cache` and `agent-plugins-cache` are both plugin caches.
+
+25. Select a skill whose id contains every word of one work row.
     Why: Fit is a check against `rules/active-work.tsv`, not a guess.
 
-19. Count a word of three letters or more.
+26. Count a word of three letters or more.
     Why: Short words such as "map" are part of a skill id.
 
-20. Ignore a word on the stop list inside the checker.
+27. Ignore a word on the stop list inside the checker.
     Why: Words such as "the" and "for" do not identify a skill.
 
-21. Require a description of at least eight words.
+28. Require a description of at least eight words.
     Why: A short description is not enough instruction to load.
 
-22. Require two ordered steps or one fenced code block.
+29. Require two ordered steps or one fenced code block.
     Why: A skill with no steps and no example is weak.
 
-23. Reject a skill that matches no work row.
+30. Reject a skill that matches no work row.
     Why: The reason is `fit`.
 
-24. Reject a skill that fails the quality test.
+31. Reject a skill that fails the quality test.
     Why: The reason is `quality`.
 
-25. Keep one copy when the same skill id fits more than once.
+32. Keep one copy when the same skill id fits more than once.
     Why: The harness should load one skill for one intent.
 
-26. Prefer a `user` copy over an `own-plugin` copy.
+33. Prefer a `user` copy over an `own-plugin` copy.
     Why: The user copy is the one the operator placed.
 
-27. Prefer an `own-plugin` copy over a `marketplace` copy.
+34. Prefer an `own-plugin` copy over a `marketplace` copy.
     Why: The owner's plugin outranks a marketplace copy of the same id.
 
-28. Prefer the `flowingstack` plugin when the source rank is equal.
+35. Prefer the `flowingstack` plugin when the source rank is equal.
     Why: That plugin is the flow stack the operator already runs.
 
-29. Reject each other copy as `duplicate of <winner root>`.
+36. Reject each other copy as `duplicate of <winner root>`.
     Why: The winner root is a label, not a home path.
 
-30. Keep the winner when its skill folder has no self-contained script.
+37. Keep the winner when its skill folder has no self-contained script.
     Why: The decision is `keep`. The skill stays a skill.
 
-31. Convert the winner when that folder holds one `.py` or `.sh` file.
+38. Convert the winner when that folder holds one `.py` or `.sh` file.
     Why: A self-contained script can run without the rest of the plugin.
 
-32. Skip a script larger than 20000 bytes.
+39. Skip a script larger than 20000 bytes.
     Why: A large script is not a small port.
 
-33. Skip a script that imports a sibling file in its folder.
+40. Skip a script that imports a sibling file in its folder.
     Why: A sibling import is not self-contained.
 
-34. Read the license before you copy a marketplace skill.
+41. Read the license before you copy a marketplace skill.
     Why: A clear license is MIT, Apache, BSD, ISC, Unlicense, or 0BSD.
 
-35. Treat a user skill and an own-plugin skill as licensed to the owner.
+42. Treat a user skill and an own-plugin skill as licensed to the owner.
     Why: The owner already holds those copies.
 
-36. Record `port blocked: license` when a marketplace license is unclear.
+43. Record `port blocked: license` when a marketplace license is unclear.
     Why: An unclear license stops the copy. Use that exact reason.
 
-37. Do not copy a skill whose license is unclear.
+44. Do not copy a skill whose license is unclear.
     Why: No file under `ported/` may exist for a blocked skill.
 
-38. Write a clear port under `ported/<skill-id>/`.
+45. Write a clear port under `ported/<skill-id>/`.
     Why: The port lives in workflow-liturgy. The installed skill stays put.
 
-39. Keep the upstream license notice beside the copied script.
+46. Keep the upstream license notice beside the copied script.
     Why: A clear license still requires its notice on the copy.
 
-40. Add a test that runs for that port.
+47. Add a test that runs for that port.
     Why: A port is done only when its test passes.
 
-41. Write every decision in `rules/selection.tsv`.
+48. Write every decision in `rules/selection.tsv`.
     Why: The table is the record of keep, reject, convert, and blocked.
 
-42. Do not add a guard row for every indexed skill.
+49. Do not add a guard row for every indexed skill.
     Why: The seed guards stay. Hundreds of new guards would hide them.
 
-43. Run the same refresh command again.
+50. Run the same refresh command again.
     Why: The second result must match the first.
 
-44. Stop when the second result differs from the first.
-    Why: A drift means the steps are unstable.
+51. Stop when the second result differs from the first.
+    Why: A drift means the steps are unstable. A repeated hooks line is not a file change.
 
-45. Run `python3 check.py route --intent <intent> --host <alias>`.
+52. Run `python3 check.py route --intent <intent> --host <alias>`.
     Why: The checker matches the table and prints the route record. It does not walk skill descriptions.
 
-46. Store the printed JSON object when the command exits 0 or 3.
+53. Store the printed JSON object when the command exits 0 or 3.
     Why: Exit 3 means the table missed. The record names the direct harness route.
 
-47. Stop when the command exits 1.
+54. Stop when the command exits 1.
     Why: A stale index is a failed check. Do not run sha256sum and do not guess a skill.
 
 ## Done when
@@ -156,6 +177,7 @@ The `reference/` folder is a sample. Read it. Do not write in it.
 - A missing root is named and has no invented rows.
 - Each convert row has a passing test under `ported/<skill-id>/`.
 - A blocked row has the reason `port blocked: license` and no port directory.
-- A second run with no file change prints `diff empty`.
+- A second run with no file change prints `diff empty`. A `hooks: <plugin> 1.1.0` line may follow.
+- A root `plugin.json` supplies the name and the license when `.cursor-plugin/plugin.json` is absent.
 - `reference/` has the same files as before the run.
 - No committed path contains a home directory, a username, or a host name.

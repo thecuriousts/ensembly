@@ -660,5 +660,141 @@ class RouteTest(unittest.TestCase):
             self.assertNotIn('"walk"', out.getvalue())
 
 
+class AgentPluginsRefreshTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name) / "liturgy"
+        shutil.copytree(ROOT / "rules", self.data / "rules")
+        shutil.copytree(ROOT / "index", self.data / "index")
+        (self.data / "rules" / "active-work.tsv").write_text(
+            "work\nplain route\nsealed note\nrank name\nown route\n",
+            encoding="utf-8",
+        )
+        self.cache = ROOT / "fixtures" / "agent-plugins-cache"
+        self.repo_bytes = {
+            rel: (ROOT / rel).read_bytes()
+            for rel in (
+                "index/skills.tsv",
+                "rules/selection.tsv",
+                "index/index_hash",
+            )
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _refresh(self):
+        argv = [
+            "refresh",
+            "--data",
+            str(self.data),
+            "--root",
+            f"agent-plugins-cache={self.cache}",
+        ]
+        out = StringIO()
+        err = StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = check.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_root_manifest_name_license_and_hooks_line(self):
+        code, out, err = self._refresh()
+        self.assertEqual(code, 0, out + err)
+        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
+        selection = (self.data / "rules" / "selection.tsv").read_text(encoding="utf-8")
+        self.assertEqual(
+            index.splitlines()[0],
+            "id\tharness\tsource\tpath\tdescription\ttriggers\tcontent_hash",
+        )
+        self.assertIn(
+            "plain-route\tcursor\tmarketplace\t"
+            "agent-plugins-cache/marketplace/plain-route/skills/plain-route/SKILL.md\t",
+            index,
+        )
+        self.assertNotIn("plain-plugin", index)
+        self.assertNotIn("/home/", index)
+        self.assertNotIn("/home/", selection)
+        self.assertNotIn(str(self.cache), index)
+        self.assertIn(
+            "plain-route\tmarketplace\tcursor\t"
+            "agent-plugins-cache/marketplace/plain-route/skills/plain-route\t"
+            "convert\tscript\tported/plain-route\t",
+            selection,
+        )
+        port = self.data / "ported" / "plain-route" / "plain_route.py"
+        self.assertTrue(port.is_file())
+        spec = importlib.util.spec_from_file_location("plain_route", port)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(module.plain_route("a\nb\n"), 2)
+        self.assertIn(
+            "sealed-note\tcursor\tmarketplace\t"
+            "agent-plugins-cache/marketplace/sealed-note/skills/sealed-note/SKILL.md\t",
+            index,
+        )
+        self.assertIn("sealed-note\tmarketplace\tcursor\t", selection)
+        self.assertIn("port blocked: license", selection)
+        self.assertFalse((self.data / "ported" / "sealed-note").exists())
+        self.assertIn(
+            "rank-name\tcursor\tmarketplace\t"
+            "agent-plugins-cache/marketplace/rank-name/skills/rank-name/SKILL.md\t",
+            index,
+        )
+        self.assertNotIn("root-name", index)
+        self.assertNotIn("root-name", selection)
+        self.assertIn("rank-name\tmarketplace\tcursor\t", selection)
+        rank_row = next(
+            line for line in selection.splitlines() if line.startswith("rank-name\t")
+        )
+        self.assertIn("port blocked: license", rank_row)
+        self.assertFalse((self.data / "ported" / "rank-name").exists())
+        self.assertIn(
+            "own-route\tcursor\town-plugin\t"
+            "agent-plugins-cache/p10ns11y/own-route/skills/own-route/SKILL.md\t",
+            index,
+        )
+        self.assertNotIn("own-plugin/", index)
+        self.assertIn("hooks: sealed-note 1.1.0", out)
+        self.assertNotIn("hooks: plain-route", out)
+        self.assertNotIn("hooks: rank-name", out)
+        self.assertNotIn("hooks: own-route", out)
+        self.assertNotIn("hooks: root-name", out)
+        files = {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()}
+        code2, out2, err2 = self._refresh()
+        self.assertEqual(code2, 0, out2 + err2)
+        self.assertIn("diff empty", out2.splitlines())
+        self.assertEqual(
+            [line for line in out2.splitlines() if line.startswith("hooks:")],
+            ["hooks: sealed-note 1.1.0"],
+        )
+        self.assertEqual(err2, "")
+        self.assertEqual(
+            files,
+            {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()},
+        )
+        self.assertEqual(check.index_hash_findings(self.data), [])
+        for rel, blob in self.repo_bytes.items():
+            self.assertEqual((ROOT / rel).read_bytes(), blob)
+
+    def test_docs_name_root_plugin_json_and_the_hooks_line(self):
+        rows = check.parse_tsv(
+            (ROOT / "rules" / "harness-map.tsv").read_text(encoding="utf-8"),
+            ["harness", "install_rule", "load_rule"],
+        )
+        self.assertEqual(
+            [row["harness"] for row in rows],
+            ["cursor", "grok", "claude", "codex"],
+        )
+        for row in rows:
+            self.assertIn("root plugin.json", row["install_rule"])
+            self.assertIn("Skills stay in skills/", row["install_rule"])
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("root plugin.json", readme)
+        self.assertIn("hooks: <plugin> 1.1.0", readme)
+        prompt = (ROOT / "prompts" / "refresh.prompt.md").read_text(encoding="utf-8")
+        self.assertIn("Read `plugin.json` at the plugin root", prompt)
+        self.assertIn("`hooks: <plugin> 1.1.0`", prompt)
+
+
 if __name__ == "__main__":
     unittest.main()

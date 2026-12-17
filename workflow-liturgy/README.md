@@ -38,7 +38,9 @@ Copy `prompts/refresh.prompt.md` into the repo where you work. Run it in Cursor,
 python3 check.py refresh --root cursor-user=<user skills> --root cursor-plugin-cache=<plugin cache>
 ```
 
-A label is `cursor-user`, `claude-user`, `agents-user`, `cursor-project`, or `cursor-plugin-cache`. The command prints `missing-root: <label>` when that directory is absent. It does not invent rows for it. A publisher named `p10ns11y` or `thecuriousts` is `own-plugin`. Every other publisher in the cache is `marketplace`.
+A label is `cursor-user`, `claude-user`, `agents-user`, `cursor-project`, or `cursor-plugin-cache`. A cache label may also end in `plugins-cache`, for example `agent-plugins-cache`. The command prints `missing-root: <label>` when that directory is absent. It does not invent rows for it. A publisher named `p10ns11y` or `thecuriousts` is `own-plugin`. Every other publisher in the cache is `marketplace`.
+
+An Agent Plugins 1.1 package is found by its root plugin.json. Read the name and the license from that file when `.cursor-plugin/plugin.json` is absent. When both files exist, `.cursor-plugin/plugin.json` wins. A manifest is accepted with or without `$schema`. Skills stay in `skills/`. A root `hooks.json` that names the Agent Plugins 1.1.0 schema is printed as `hooks: <plugin> 1.1.0`. That line is not an index column.
 
 The command reads `rules/active-work.tsv`. A skill fits when its id contains every content word of one work row. It also needs a description of eight words and two steps or a code block. One copy wins. The others are `duplicate of <winner root>`. A winner with a self-contained script becomes `ported/<skill-id>/` when the license is clear. An unclear marketplace license is `port blocked: license` and is not copied.
 
