@@ -6,8 +6,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use ensembly_snapshot::{
-    list, read_snapshot, seal_dir, seal_stream, serve, verify, Error, ServeOpts, Snapshot,
-    DEFAULT_CHUNK_SIZE, FORMAT, HEADER_LEN,
+    list, seal_dir, seal_stream, serve_archive, verify, Error, Sensitivity, ServeOpts,
+    TerminalReader, DEFAULT_CHUNK_SIZE, FORMAT, HEADER_LEN, SENSITIVITY_OFFSET,
 };
 use sha2::{Digest, Sha256};
 
@@ -64,6 +64,7 @@ fn build_shared() -> Shared {
     );
     let payload = vec![b'a'; 5 * 1024 * 1024];
     write_rel(dir.path(), "payload.bin", &payload);
+    write_rel(dir.path(), "x-archive.js", b"const host = \"laptop-1\";\n");
     let sums = format!(
         "{}\n{}\n{}  missing.txt\n",
         sum_line("pages/hello.md", hello),
@@ -75,7 +76,7 @@ fn build_shared() -> Shared {
         "ensembly-snapshot-{}-shared.pqsnap",
         std::process::id()
     ));
-    let report = seal_dir(dir.path(), &snap, UNLOCK).expect("seal");
+    let report = seal_dir(dir.path(), &snap, UNLOCK, Sensitivity::Standard).expect("seal");
     Shared {
         _keep: dir,
         snap,
@@ -102,7 +103,8 @@ fn seal_verify_and_ls_round_trip_multi_chunk() {
     let held = shared();
     assert_eq!(FORMAT, "ensembly-pqsnap-v1");
     assert_eq!(DEFAULT_CHUNK_SIZE, 4 * 1024 * 1024);
-    assert_eq!(HEADER_LEN, 1227);
+    assert_eq!(HEADER_LEN, 1228);
+    assert_eq!(SENSITIVITY_OFFSET, 8);
     assert!(held.bytes > u64::from(DEFAULT_CHUNK_SIZE));
     assert!(held.chunks >= 2, "chunks {}", held.chunks);
     let _turn = scrypt_turn();
@@ -150,6 +152,15 @@ fn tamper_reorder_and_truncation_fail() {
         "{truncated_err}"
     );
 
+    let mut sensitivity = original.clone();
+    sensitivity[SENSITIVITY_OFFSET] ^= 0x01;
+    let sensitivity_path = write_temp("sensitivity.pqsnap", &sensitivity);
+    let sensitivity_err = verify(&sensitivity_path, UNLOCK).expect_err("sensitivity");
+    assert!(
+        sensitivity_err.to_string().contains("authentication"),
+        "{sensitivity_err}"
+    );
+
     let mut version = original.clone();
     version[7] ^= 0x1;
     let version_path = write_temp("version.pqsnap", &version);
@@ -185,13 +196,21 @@ fn hostile_paths_symlinks_and_nested_output_are_refused() {
         &mut file,
         UNLOCK,
         64 * 1024,
+        Sensitivity::Sensitive,
     )
     .expect("seal escape");
     drop(file);
     verify(&snap, UNLOCK).expect("ciphertext still verifies");
     let listed = list(&snap, UNLOCK).expect_err("ls escape");
     assert!(listed.to_string().contains(".."), "{listed}");
-    let opened = read_snapshot(&snap, UNLOCK).expect_err("read escape");
+    let opened = serve_archive(
+        &snap,
+        UNLOCK,
+        ServeOpts {
+            idle: Duration::from_secs(5),
+        },
+    )
+    .expect_err("read escape");
     assert!(opened.to_string().contains(".."), "{opened}");
 
     let absolute = dir.path().join("absolute.pqsnap");
@@ -201,10 +220,11 @@ fn hostile_paths_symlinks_and_nested_output_are_refused() {
         &mut file,
         UNLOCK,
         64 * 1024,
+        Sensitivity::Sensitive,
     )
     .expect("seal absolute");
     drop(file);
-    let absolute_err = read_snapshot(&absolute, UNLOCK).expect_err("absolute");
+    let absolute_err = list(&absolute, UNLOCK).expect_err("absolute");
     assert!(
         absolute_err.to_string().contains("relative"),
         "{absolute_err}"
@@ -214,10 +234,22 @@ fn hostile_paths_symlinks_and_nested_output_are_refused() {
     fs::create_dir(&tree).expect("mkdir");
     fs::write(tree.join("a.txt"), b"a").expect("file");
     std::os::unix::fs::symlink("a.txt", tree.join("link")).expect("symlink");
-    let link_err = seal_dir(&tree, &dir.path().join("link.pqsnap"), UNLOCK).expect_err("symlink");
+    let link_err = seal_dir(
+        &tree,
+        &dir.path().join("link.pqsnap"),
+        UNLOCK,
+        Sensitivity::Sensitive,
+    )
+    .expect_err("symlink");
     assert!(link_err.to_string().contains("symlink"), "{link_err}");
 
-    let inside = seal_dir(&tree, &tree.join("inside.pqsnap"), UNLOCK).expect_err("inside");
+    let inside = seal_dir(
+        &tree,
+        &tree.join("inside.pqsnap"),
+        UNLOCK,
+        Sensitivity::Sensitive,
+    )
+    .expect_err("inside");
     assert!(inside.to_string().contains("inside"), "{inside}");
 }
 
@@ -225,9 +257,9 @@ fn hostile_paths_symlinks_and_nested_output_are_refused() {
 fn reader_binds_loopback_and_locks_ram() {
     let held = shared();
     let _turn = scrypt_turn();
-    let snapshot: Snapshot = read_snapshot(&held.snap, UNLOCK).expect("open");
-    let server = serve(
-        snapshot,
+    let server = serve_archive(
+        &held.snap,
+        UNLOCK,
         ServeOpts {
             idle: Duration::from_secs(60),
         },
@@ -346,6 +378,77 @@ fn reader_binds_loopback_and_locks_ram() {
                 .any(|w| w == b"loopback-phrase"));
         }
     }
+}
+
+#[test]
+fn open_refuses_sensitive_and_serves_standard() {
+    let _turn = scrypt_turn();
+    let root = tempfile::tempdir().expect("tempdir");
+    let dir = root.path().join("in");
+    fs::create_dir(&dir).expect("mkdir");
+    fs::write(dir.join("wealth-core.md"), b"keep off the browser\n").expect("write");
+    let sensitive = root.path().join("wealth.pqsnap");
+    seal_dir(&dir, &sensitive, UNLOCK, Sensitivity::Sensitive).expect("seal sensitive");
+    let refused = serve_archive(
+        &sensitive,
+        UNLOCK,
+        ServeOpts {
+            idle: Duration::from_secs(5),
+        },
+    )
+    .expect_err("sensitive open");
+    let text = refused.to_string();
+    assert!(text.contains("sensitive"), "{text}");
+    assert!(text.contains("ensembly-snapshot tui"), "{text}");
+
+    let standard_dir = tempfile::tempdir().expect("tempdir");
+    fs::write(standard_dir.path().join("pages.md"), b"a page\n").expect("write");
+    let standard = root.path().join("pages.pqsnap");
+    seal_dir(
+        standard_dir.path(),
+        &standard,
+        UNLOCK,
+        Sensitivity::Standard,
+    )
+    .expect("seal standard");
+    let server = serve_archive(
+        &standard,
+        UNLOCK,
+        ServeOpts {
+            idle: Duration::from_secs(5),
+        },
+    )
+    .expect("standard open");
+    assert_eq!(server.addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+}
+
+#[test]
+fn on_demand_reader_decrypts_one_entry() {
+    let held = shared();
+    let _turn = scrypt_turn();
+    let before = net_lines();
+    let mut reader = TerminalReader::open(&held.snap, UNLOCK).expect("tui");
+    reader.preview("pages/hello.md").expect("preview");
+    assert!(reader.body_chunks() >= 2, "chunks {}", reader.body_chunks());
+    assert_eq!(
+        reader.body_chunks_decrypted(),
+        1,
+        "unrelated chunks were decrypted"
+    );
+    reader.preview("x-archive.js").expect("js");
+    reader.lock();
+    assert!(reader.view_empty());
+    assert_eq!(net_lines(), before);
+}
+
+fn net_lines() -> usize {
+    let mut count = 0usize;
+    for name in ["tcp", "tcp6", "udp", "udp6"] {
+        let path = format!("/proc/self/net/{name}");
+        let text = fs::read_to_string(path).unwrap_or_default();
+        count = count.saturating_add(text.lines().count());
+    }
+    count
 }
 
 fn write_temp(name: &str, bytes: &[u8]) -> PathBuf {

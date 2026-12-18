@@ -20,6 +20,7 @@ ensembly-bundle = { path = "../ensembly-bundle" }
 ensembly-kernel = { path = "../ensembly-kernel" }
 hex = "0.4"
 hkdf = "=0.12.4"
+libc = "0.2"
 rand = "0.8"
 rpassword = "7"
 serde_json = "1"

@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -7,8 +8,11 @@ use std::time::{Duration, Instant};
 
 use rand::rngs::OsRng;
 use rand::RngCore;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
+use crate::archive::Archive;
+use crate::format::{browser_refused, Sensitivity};
+use crate::index::SearchHit;
 use crate::pack::Snapshot;
 use crate::Error;
 
@@ -30,8 +34,14 @@ pub struct RunningServer {
     thread: Option<JoinHandle<()>>,
 }
 
+trait Source: Send {
+    fn catalog_json(&mut self) -> String;
+    fn file_bytes(&mut self, path: &str) -> Result<Zeroizing<Vec<u8>>, Error>;
+    fn search(&mut self, query: &str) -> Vec<SearchHit>;
+}
+
 struct Inner {
-    snapshot: Option<Snapshot>,
+    source: Option<Box<dyn Source>>,
     token: String,
     last_used: Instant,
 }
@@ -49,7 +59,7 @@ impl RunningServer {
     }
 
     pub fn ram_resident(&self) -> bool {
-        lock_inner(&self.state).snapshot.is_some()
+        lock_inner(&self.state).source.is_some()
     }
 
     pub fn wait(mut self) -> Result<(), Error> {
@@ -65,7 +75,7 @@ impl RunningServer {
 impl Drop for RunningServer {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        lock_inner(&self.state).snapshot.take();
+        lock_inner(&self.state).source.take();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -83,6 +93,18 @@ impl std::fmt::Debug for RunningServer {
 }
 
 pub fn serve(snapshot: Snapshot, opts: ServeOpts) -> Result<RunningServer, Error> {
+    serve_source(Box::new(snapshot), opts)
+}
+
+pub fn serve_archive(path: &Path, unlock: &[u8], opts: ServeOpts) -> Result<RunningServer, Error> {
+    let archive = Archive::open(path, unlock)?;
+    if archive.sensitivity() != Sensitivity::Standard {
+        return Err(browser_refused(path));
+    }
+    serve_source(Box::new(archive), opts)
+}
+
+fn serve_source(source: Box<dyn Source>, opts: ServeOpts) -> Result<RunningServer, Error> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
@@ -95,7 +117,7 @@ pub fn serve(snapshot: Snapshot, opts: ServeOpts) -> Result<RunningServer, Error
     raw.zeroize();
     let url = format!("http://127.0.0.1:{}/?token={token}", addr.port());
     let state = Arc::new(Mutex::new(Inner {
-        snapshot: Some(snapshot),
+        source: Some(source),
         token: token.clone(),
         last_used: Instant::now(),
     }));
@@ -144,7 +166,7 @@ fn accept_loop(
             Err(_) => break,
         }
     }
-    lock_inner(&state).snapshot.take();
+    lock_inner(&state).source.take();
 }
 
 fn idle_elapsed(state: &Mutex<Inner>, idle: Duration) -> bool {
@@ -239,7 +261,7 @@ fn dispatch(
     pairs: &[(String, String)],
 ) -> std::io::Result<()> {
     if method == "POST" && path == "/api/lock" {
-        lock_inner(state).snapshot.take();
+        lock_inner(state).source.take();
         shutdown.store(true, Ordering::SeqCst);
         return write_response(stream, 200, "application/json", br#"{"locked":true}"#);
     }
@@ -273,11 +295,13 @@ fn dispatch(
             READER_JS.as_bytes(),
         ),
         "/api/catalog" => {
-            let body = lock_inner(state)
-                .snapshot
-                .as_ref()
-                .map(Snapshot::catalog_json)
+            let mut guard = lock_inner(state);
+            let body = guard
+                .source
+                .as_mut()
+                .map(|source| source.catalog_json())
                 .unwrap_or_else(|| r#"{"error":"locked"}"#.to_string());
+            drop(guard);
             write_response(
                 stream,
                 200,
@@ -304,15 +328,16 @@ fn serve_file(
             br#"{"error":"path required"}"#,
         );
     };
-    let guard = lock_inner(state);
-    let Some(snapshot) = guard.snapshot.as_ref() else {
+    let mut guard = lock_inner(state);
+    let Some(source) = guard.source.as_mut() else {
         return write_response(stream, 403, "application/json", br#"{"error":"locked"}"#);
     };
-    match snapshot.file_bytes(path) {
-        Ok(bytes) => {
-            let owned = bytes.to_vec();
+    match source.file_bytes(path) {
+        Ok(mut bytes) => {
             drop(guard);
-            write_response(stream, 200, "text/plain; charset=utf-8", &owned)
+            let result = write_response(stream, 200, "text/plain; charset=utf-8", &bytes);
+            bytes.zeroize();
+            result
         }
         Err(Error::Failed(message)) if message == "git bundle is listed only" => write_response(
             stream,
@@ -342,11 +367,11 @@ fn serve_search(stream: &mut TcpStream, state: &Mutex<Inner>, query: &str) -> st
             br#"{"error":"query too long"}"#,
         );
     }
-    let guard = lock_inner(state);
-    let Some(snapshot) = guard.snapshot.as_ref() else {
+    let mut guard = lock_inner(state);
+    let Some(source) = guard.source.as_mut() else {
         return write_response(stream, 403, "application/json", br#"{"error":"locked"}"#);
     };
-    let matches: Vec<serde_json::Value> = snapshot
+    let matches: Vec<serde_json::Value> = source
         .search(query)
         .into_iter()
         .map(|hit| {
@@ -379,7 +404,7 @@ fn access(state: &Mutex<Inner>, presented: Option<&str>) -> Access {
         return Access::Wrong;
     }
     guard.last_used = Instant::now();
-    if guard.snapshot.is_some() {
+    if guard.source.is_some() {
         Access::Ready
     } else {
         Access::Locked
@@ -525,6 +550,34 @@ fn reason(status: u16) -> &'static str {
 
 fn lock_inner(state: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Source for Snapshot {
+    fn catalog_json(&mut self) -> String {
+        Snapshot::catalog_json(self)
+    }
+
+    fn file_bytes(&mut self, path: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
+        Ok(Zeroizing::new(Snapshot::file_bytes(self, path)?.to_vec()))
+    }
+
+    fn search(&mut self, query: &str) -> Vec<SearchHit> {
+        Snapshot::search(self, query)
+    }
+}
+
+impl Source for Archive {
+    fn catalog_json(&mut self) -> String {
+        Archive::catalog_json(self)
+    }
+
+    fn file_bytes(&mut self, path: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
+        Archive::read_entry(self, path)
+    }
+
+    fn search(&mut self, query: &str) -> Vec<SearchHit> {
+        Archive::search(self, query)
+    }
 }
 
 #[cfg(test)]

@@ -14,11 +14,47 @@ use x_wing::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::index::TarIndexer;
 use crate::Error;
 
 pub const FORMAT: &str = "ensembly-pqsnap-v1";
 pub const DEFAULT_CHUNK_SIZE: u32 = 4 * 1024 * 1024;
-pub const HEADER_LEN: usize = 1227;
+pub const HEADER_LEN: usize = 1228;
+pub const SENSITIVITY_OFFSET: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sensitivity {
+    Standard,
+    Sensitive,
+}
+
+impl Sensitivity {
+    pub fn as_byte(self) -> u8 {
+        match self {
+            Self::Standard => 0,
+            Self::Sensitive => 1,
+        }
+    }
+
+    pub fn allows_browser(self) -> bool {
+        matches!(self, Self::Standard)
+    }
+
+    fn parse(byte: u8) -> Result<Self, Error> {
+        match byte {
+            0 => Ok(Self::Standard),
+            1 => Ok(Self::Sensitive),
+            _ => Err(Error::Failed("malformed snapshot".into())),
+        }
+    }
+}
+
+pub fn browser_refused(path: &Path) -> Error {
+    Error::Failed(format!(
+        "this archive is sensitive; browser view is refused. Use `ensembly-snapshot tui {}`",
+        path.display()
+    ))
+}
 
 const MAGIC: &[u8; 7] = b"EPQSNAP";
 const VERSION: u8 = 1;
@@ -30,17 +66,18 @@ const WRAP_NONCE_LEN: usize = 12;
 const WRAP_CT_LEN: usize = 48;
 const WRAP_LEN: usize = 91;
 const ENC_LEN: usize = 1120;
-const HEADER_PREFIX_LEN: usize = 16;
+const HEADER_PREFIX_LEN: usize = 17;
 const TRAILER_MAGIC: &[u8; 7] = b"EPQEND1";
 const TRAILER_LEN: usize = 47;
-const AAD_LEN: usize = 41;
+const AAD_LEN: usize = 42;
 const HKDF_INFO: &[u8] = b"ensembly-pqsnap-v1";
 
 const _: () = {
     assert!(HEADER_LEN == HEADER_PREFIX_LEN + WRAP_LEN + ENC_LEN);
     assert!(WRAP_LEN == 6 + 1 + 4 + 4 + SALT_LEN + WRAP_NONCE_LEN + WRAP_CT_LEN);
     assert!(TRAILER_LEN == 7 + 32 + 8);
-    assert!(AAD_LEN == 32 + 8 + 1);
+    assert!(AAD_LEN == 32 + 8 + 1 + 1);
+    assert!(SENSITIVITY_OFFSET == 8);
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,17 +94,39 @@ pub struct VerifyReport {
     pub sha256_hex: String,
 }
 
+#[derive(Clone, Copy)]
 enum ChunkRole {
     Body,
     Final,
+    Index,
 }
 
-struct ParsedHeader {
-    chunk_size: u32,
-    prefix: [u8; 4],
-    wrapped: WrappedSeed,
-    enc: [u8; ENC_LEN],
-    hash: [u8; 32],
+impl ChunkRole {
+    fn flag(self) -> u8 {
+        match self {
+            Self::Body => 0,
+            Self::Final => 1,
+            Self::Index => 2,
+        }
+    }
+
+    fn parse(flag: u8) -> Result<Self, Error> {
+        match flag {
+            0 => Ok(Self::Body),
+            1 => Ok(Self::Final),
+            2 => Ok(Self::Index),
+            _ => Err(Error::Failed("bad chunk flag".into())),
+        }
+    }
+}
+
+pub(crate) struct ParsedHeader {
+    pub chunk_size: u32,
+    pub prefix: [u8; 4],
+    pub wrapped: WrappedSeed,
+    pub enc: [u8; ENC_LEN],
+    pub hash: [u8; 32],
+    pub sensitivity: Sensitivity,
 }
 
 pub fn seal_stream<R: Read, W: Write>(
@@ -75,8 +134,9 @@ pub fn seal_stream<R: Read, W: Write>(
     out: &mut W,
     unlock: &[u8],
     chunk_size: u32,
+    sensitivity: Sensitivity,
 ) -> Result<SealReport, Error> {
-    let mut enc = Encryptor::create(out, unlock, chunk_size)?;
+    let mut enc = Encryptor::create(out, unlock, chunk_size, sensitivity)?;
     io::copy(&mut plain, &mut enc)?;
     enc.finish()
 }
@@ -113,16 +173,23 @@ pub(crate) struct Encryptor<'a, W: Write> {
     cipher: Aes256Gcm,
     prefix: [u8; 4],
     header_hash: [u8; 32],
+    sensitivity: Sensitivity,
     chunk_size: usize,
     buf: Zeroizing<Vec<u8>>,
     index: u64,
     hasher: Sha256,
     plain_len: u64,
     body_chunks: u64,
+    indexer: TarIndexer,
 }
 
 impl<'a, W: Write> Encryptor<'a, W> {
-    pub(crate) fn create(out: &'a mut W, unlock: &[u8], chunk_size: u32) -> Result<Self, Error> {
+    pub(crate) fn create(
+        out: &'a mut W,
+        unlock: &[u8],
+        chunk_size: u32,
+        sensitivity: Sensitivity,
+    ) -> Result<Self, Error> {
         if !(MIN_CHUNK..=MAX_CHUNK).contains(&chunk_size) {
             return Err(Error::Failed(
                 "chunk size is outside the allowed range".into(),
@@ -134,7 +201,7 @@ impl<'a, W: Write> Encryptor<'a, W> {
         OsRng.fill_bytes(&mut prefix);
         let wrapped = wrap_xwing_seed(&seed, unlock)?;
         let (enc, ss) = encapsulate(&seed)?;
-        let header_hash = write_header(out, chunk_size, &prefix, &wrapped, &enc)?;
+        let header_hash = write_header(out, chunk_size, &prefix, &wrapped, &enc, sensitivity)?;
         let cipher = stream_cipher(&ss, &enc)?;
         let chunk_usize =
             usize::try_from(chunk_size).map_err(|_| Error::Failed("chunk size".into()))?;
@@ -145,17 +212,23 @@ impl<'a, W: Write> Encryptor<'a, W> {
             cipher,
             prefix,
             header_hash,
+            sensitivity,
             chunk_size: chunk_usize,
             buf,
             index: 0,
             hasher: Sha256::new(),
             plain_len: 0,
             body_chunks: 0,
+            indexer: TarIndexer::new(),
         })
     }
 
     pub(crate) fn finish(mut self) -> Result<SealReport, Error> {
         self.seal_body()?;
+        let indexer = std::mem::replace(&mut self.indexer, TarIndexer::new());
+        let entries = indexer.finish()?;
+        let index = crate::index::encode_index(&entries)?;
+        self.seal_pieces(&index, ChunkRole::Index)?;
         let digest = self.hasher.clone().finalize();
         let mut trailer = [0u8; TRAILER_LEN];
         trailer[..7].copy_from_slice(TRAILER_MAGIC);
@@ -186,6 +259,16 @@ impl<'a, W: Write> Encryptor<'a, W> {
         Ok(())
     }
 
+    fn seal_pieces(&mut self, bytes: &[u8], role: ChunkRole) -> Result<(), Error> {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let n = self.chunk_size.min(rest.len());
+            self.seal_chunk(&rest[..n], role)?;
+            rest = &rest[n..];
+        }
+        Ok(())
+    }
+
     fn seal_chunk(&mut self, plain: &[u8], role: ChunkRole) -> Result<(), Error> {
         if self.index >= MAX_CHUNKS {
             return Err(Error::Failed("too many chunks".into()));
@@ -193,7 +276,12 @@ impl<'a, W: Write> Encryptor<'a, W> {
         let mut nonce_bytes = [0u8; 12];
         nonce_bytes[..4].copy_from_slice(&self.prefix);
         nonce_bytes[4..].copy_from_slice(&self.index.to_be_bytes());
-        let aad = aad_bytes(&self.header_hash, self.index, &role);
+        let aad = aad_bytes(
+            &self.header_hash,
+            self.index,
+            role.flag(),
+            self.sensitivity.as_byte(),
+        );
         let ct = self
             .cipher
             .encrypt(
@@ -204,10 +292,7 @@ impl<'a, W: Write> Encryptor<'a, W> {
                 },
             )
             .map_err(|_| Error::Failed("encrypt".into()))?;
-        let flag = match role {
-            ChunkRole::Body => 0u8,
-            ChunkRole::Final => 1,
-        };
+        let flag = role.flag();
         self.out.write_all(&[flag])?;
         let len = u32::try_from(ct.len()).map_err(|_| Error::Failed("chunk length".into()))?;
         self.out.write_all(&len.to_be_bytes())?;
@@ -220,6 +305,9 @@ impl<'a, W: Write> Encryptor<'a, W> {
 
 impl<W: Write> Write for Encryptor<'_, W> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.indexer
+            .push(data)
+            .map_err(|err| io::Error::other(err.to_string()))?;
         let mut rest = data;
         while !rest.is_empty() {
             let room = self.chunk_size - self.buf.len();
@@ -243,6 +331,7 @@ pub(crate) struct PlainReader<R: Read> {
     cipher: Aes256Gcm,
     prefix: [u8; 4],
     header_hash: [u8; 32],
+    sensitivity: Sensitivity,
     chunk_size: usize,
     index: u64,
     window: Zeroizing<Vec<u8>>,
@@ -269,6 +358,7 @@ impl<R: Read> PlainReader<R> {
             cipher,
             prefix: parsed.prefix,
             header_hash: parsed.hash,
+            sensitivity: parsed.sensitivity,
             chunk_size,
             index: 0,
             window: Zeroizing::new(Vec::new()),
@@ -279,23 +369,6 @@ impl<R: Read> PlainReader<R> {
             verified: false,
             eof: false,
         })
-    }
-
-    pub(crate) fn drain_tail(&mut self) -> Result<(), Error> {
-        let mut buf = [0u8; 8192];
-        loop {
-            let n = self.read(&mut buf).map_err(map_read)?;
-            if n == 0 {
-                break;
-            }
-            if buf[..n].iter().any(|byte| *byte != 0) {
-                return Err(Error::Failed("bytes after tar end".into()));
-            }
-        }
-        if !self.verified {
-            return Err(Error::Failed("truncated snapshot".into()));
-        }
-        Ok(())
     }
 
     fn report(&self) -> VerifyReport {
@@ -311,6 +384,18 @@ impl<R: Read> PlainReader<R> {
         if self.eof {
             return Ok(());
         }
+        loop {
+            let step = self.pull_one()?;
+            if step {
+                return Ok(());
+            }
+        }
+    }
+
+    fn pull_one(&mut self) -> io::Result<bool> {
+        if self.eof {
+            return Ok(true);
+        }
         let (flag, len) = match read_frame_header(&mut self.input)? {
             Some(frame) => frame,
             None => {
@@ -320,11 +405,8 @@ impl<R: Read> PlainReader<R> {
                 ))
             }
         };
-        let role = match flag {
-            0 => ChunkRole::Body,
-            1 => ChunkRole::Final,
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "bad chunk flag")),
-        };
+        let role = ChunkRole::parse(flag)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
         let len_usize = usize::try_from(len).unwrap_or(usize::MAX);
         if len < 16 || len_usize > self.chunk_size.saturating_add(16) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "chunk length"));
@@ -337,31 +419,26 @@ impl<R: Read> PlainReader<R> {
         }
         let mut ct = Zeroizing::new(vec![0u8; len_usize]);
         self.input.read_exact(&mut ct)?;
-        let mut nonce_bytes = [0u8; 12];
-        nonce_bytes[..4].copy_from_slice(&self.prefix);
-        nonce_bytes[4..].copy_from_slice(&self.index.to_be_bytes());
-        let aad = aad_bytes(&self.header_hash, self.index, &role);
-        let plain = self
-            .cipher
-            .decrypt(
-                Nonce::from_slice(&nonce_bytes),
-                Payload {
-                    msg: ct.as_slice(),
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("authentication failed at chunk {}", self.index),
-                )
-            })?;
-        nonce_bytes.zeroize();
-        ct.zeroize();
+        let seq = self.index;
         self.index += 1;
+        let mut plain = decrypt_chunk(
+            &self.cipher,
+            &self.prefix,
+            &self.header_hash,
+            self.sensitivity.as_byte(),
+            seq,
+            role.flag(),
+            &ct,
+        )
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+        ct.zeroize();
         match role {
-            ChunkRole::Body => self.take_body(plain),
-            ChunkRole::Final => self.take_final(&plain),
+            ChunkRole::Body => self.take_body(plain.to_vec()).map(|()| true),
+            ChunkRole::Index => {
+                plain.zeroize();
+                Ok(false)
+            }
+            ChunkRole::Final => self.take_final(&plain).map(|()| true),
         }
     }
 
@@ -462,10 +539,12 @@ fn write_header<W: Write>(
     prefix: &[u8; 4],
     wrapped: &WrappedSeed,
     enc: &[u8; ENC_LEN],
+    sensitivity: Sensitivity,
 ) -> Result<[u8; 32], Error> {
     let mut header = Vec::with_capacity(HEADER_LEN);
     header.extend_from_slice(MAGIC);
     header.push(VERSION);
+    header.push(sensitivity.as_byte());
     header.extend_from_slice(&chunk_size.to_be_bytes());
     header.extend_from_slice(prefix);
     encode_wrapped(&mut header, wrapped)?;
@@ -504,20 +583,21 @@ fn decode_fixed<const N: usize>(hex_text: &str) -> Result<[u8; N], Error> {
         .map_err(|_| Error::Failed("malformed snapshot".into()))
 }
 
-fn parse_header(bytes: &[u8]) -> Result<ParsedHeader, Error> {
+pub(crate) fn parse_header(bytes: &[u8]) -> Result<ParsedHeader, Error> {
     if bytes.len() != HEADER_LEN || bytes.get(..7) != Some(MAGIC.as_slice()) || bytes[7] != VERSION
     {
         return Err(Error::Failed("malformed snapshot".into()));
     }
-    let chunk_size = u32::from_be_bytes(copy4(&bytes[8..12])?);
+    let sensitivity = Sensitivity::parse(bytes[SENSITIVITY_OFFSET])?;
+    let chunk_size = u32::from_be_bytes(copy4(&bytes[9..13])?);
     if !(MIN_CHUNK..=MAX_CHUNK).contains(&chunk_size) {
         return Err(Error::Failed("malformed snapshot".into()));
     }
     let mut prefix = [0u8; 4];
-    prefix.copy_from_slice(&bytes[12..16]);
-    let wrapped = decode_wrapped(&bytes[16..16 + WRAP_LEN])?;
+    prefix.copy_from_slice(&bytes[13..17]);
+    let wrapped = decode_wrapped(&bytes[17..17 + WRAP_LEN])?;
     let mut enc = [0u8; ENC_LEN];
-    enc.copy_from_slice(&bytes[16 + WRAP_LEN..]);
+    enc.copy_from_slice(&bytes[17 + WRAP_LEN..]);
     let digest = Sha256::digest(bytes);
     let mut hash = [0u8; 32];
     hash.copy_from_slice(&digest);
@@ -527,6 +607,7 @@ fn parse_header(bytes: &[u8]) -> Result<ParsedHeader, Error> {
         wrapped,
         enc,
         hash,
+        sensitivity,
     })
 }
 
@@ -561,7 +642,10 @@ fn encapsulate(seed: &[u8; 32]) -> Result<([u8; ENC_LEN], Zeroizing<[u8; 32]>), 
     Ok((enc, secret))
 }
 
-fn decapsulate(seed: &[u8; 32], enc: &[u8; ENC_LEN]) -> Result<Zeroizing<[u8; 32]>, Error> {
+pub(crate) fn decapsulate(
+    seed: &[u8; 32],
+    enc: &[u8; ENC_LEN],
+) -> Result<Zeroizing<[u8; 32]>, Error> {
     let dk = DecapsulationKeyRejectNonContrib::from(*seed);
     let ct = x_wing::Ciphertext::try_from(enc.as_slice())
         .map_err(|_| Error::Failed("encapsulated key".into()))?;
@@ -573,7 +657,7 @@ fn decapsulate(seed: &[u8; 32], enc: &[u8; ENC_LEN]) -> Result<Zeroizing<[u8; 32
     Ok(secret)
 }
 
-fn stream_cipher(ss: &[u8; 32], enc: &[u8]) -> Result<Aes256Gcm, Error> {
+pub(crate) fn stream_cipher(ss: &[u8; 32], enc: &[u8]) -> Result<Aes256Gcm, Error> {
     let mut info = Vec::with_capacity(HKDF_INFO.len() + enc.len());
     info.extend_from_slice(HKDF_INFO);
     info.extend_from_slice(enc);
@@ -584,15 +668,36 @@ fn stream_cipher(ss: &[u8; 32], enc: &[u8]) -> Result<Aes256Gcm, Error> {
     Aes256Gcm::new_from_slice(key.as_slice()).map_err(|_| Error::Failed("cipher".into()))
 }
 
-fn aad_bytes(header_hash: &[u8; 32], index: u64, role: &ChunkRole) -> [u8; AAD_LEN] {
+fn aad_bytes(header_hash: &[u8; 32], index: u64, flag: u8, sensitivity: u8) -> [u8; AAD_LEN] {
     let mut out = [0u8; AAD_LEN];
     out[..32].copy_from_slice(header_hash);
     out[32..40].copy_from_slice(&index.to_be_bytes());
-    out[40] = match role {
-        ChunkRole::Body => 0,
-        ChunkRole::Final => 1,
-    };
+    out[40] = flag;
+    out[41] = sensitivity;
     out
+}
+
+pub(crate) fn decrypt_chunk(
+    cipher: &Aes256Gcm,
+    prefix: &[u8; 4],
+    header_hash: &[u8; 32],
+    sensitivity: u8,
+    seq: u64,
+    flag: u8,
+    ct: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let mut nonce_bytes = [0u8; 12];
+    nonce_bytes[..4].copy_from_slice(prefix);
+    nonce_bytes[4..].copy_from_slice(&seq.to_be_bytes());
+    let aad = aad_bytes(header_hash, seq, flag, sensitivity);
+    let plain = cipher
+        .decrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload { msg: ct, aad: &aad },
+        )
+        .map_err(|_| Error::Failed(format!("authentication failed at chunk {seq}")))?;
+    nonce_bytes.zeroize();
+    Ok(Zeroizing::new(plain))
 }
 
 fn ct_eq(left: &[u8], right: &[u8]) -> bool {
@@ -606,7 +711,7 @@ fn ct_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
-fn map_read(err: io::Error) -> Error {
+pub(crate) fn map_read(err: io::Error) -> Error {
     if err.kind() == io::ErrorKind::UnexpectedEof {
         Error::Failed("truncated snapshot".into())
     } else if err.kind() == io::ErrorKind::InvalidData {
@@ -635,7 +740,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("tiny.pqsnap");
         let mut file = File::create(&path).expect("create");
-        seal_stream(b"laptop-1".as_slice(), &mut file, b"phrase", MIN_CHUNK).expect("seal");
+        seal_stream(
+            b"laptop-1".as_slice(),
+            &mut file,
+            b"phrase",
+            MIN_CHUNK,
+            Sensitivity::Sensitive,
+        )
+        .expect("seal");
         drop(file);
         let wrapped = wrapped_seed(&path).expect("header");
         let seed = unwrap_xwing_seed(&wrapped, b"phrase").expect("unwrap");

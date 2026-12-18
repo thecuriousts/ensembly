@@ -599,6 +599,7 @@ dependencies = [
  "ensembly-kernel",
  "hex",
  "hkdf",
+ "libc",
  "rand 0.8.7",
  "rpassword",
  "serde_json",

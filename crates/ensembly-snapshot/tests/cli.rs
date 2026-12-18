@@ -20,6 +20,8 @@ fn help_has_no_passphrase_flag() {
     assert!(text.contains("seal"));
     assert!(text.contains("verify"));
     assert!(text.contains("open"));
+    assert!(text.contains("tui"));
+    assert!(text.contains("sensitivity"));
     assert!(!text.contains("--pass"));
     assert!(!text.contains("--unlock"));
     assert!(!text.contains("password"));
@@ -55,7 +57,15 @@ fn seal_verify_ls_and_open_lock() {
     let snap = root.path().join("note.pqsnap");
     let snap_s = snap.to_str().expect("utf8");
     let in_s = dir.to_str().expect("utf8");
-    let sealed = run(&["seal", "--in", in_s, "--out", snap_s]);
+    let sealed = run(&[
+        "seal",
+        "--in",
+        in_s,
+        "--out",
+        snap_s,
+        "--sensitivity",
+        "standard",
+    ]);
     assert!(sealed.contains("sealed"), "{sealed}");
     assert!(sealed.contains("sha256="), "{sealed}");
     let verified = run(&["verify", snap_s]);
@@ -117,6 +127,56 @@ fn seal_verify_ls_and_open_lock() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn sensitive_open_is_refused_and_tui_stays_local() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let dir = root.path().join("in");
+    fs::create_dir(&dir).expect("mkdir");
+    fs::write(dir.join("wealth-core.md"), b"finance note\n").expect("write");
+    let snap = root.path().join("wealth.pqsnap");
+    let snap_s = snap.to_str().expect("utf8");
+    let in_s = dir.to_str().expect("utf8");
+    let sealed = run(&["seal", "--in", in_s, "--out", snap_s]);
+    assert!(sealed.contains("sealed"), "{sealed}");
+
+    let opened = Command::new(bin())
+        .args(["open", snap_s])
+        .env("ENSEMBLY_UNLOCK", "snapshot-passphrase")
+        .output()
+        .expect("open");
+    assert!(!opened.status.success());
+    let err = String::from_utf8_lossy(&opened.stderr);
+    let out = String::from_utf8_lossy(&opened.stdout);
+    assert!(err.contains("sensitive"), "{err}");
+    assert!(err.contains("ensembly-snapshot tui"), "{err}");
+    assert!(!out.contains("http://"), "{out}");
+
+    let mut child = Command::new(bin())
+        .args(["tui", snap_s])
+        .env("ENSEMBLY_UNLOCK", "snapshot-passphrase")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("tui");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"q")
+        .expect("quit");
+    let output = child.wait_with_output().expect("wait");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("ensembly-snapshot tui"), "{text}");
+    assert!(text.contains("sensitive"), "{text}");
+    assert!(!text.contains("http://"), "{text}");
 }
 
 fn run(args: &[&str]) -> String {

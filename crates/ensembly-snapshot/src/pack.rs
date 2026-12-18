@@ -1,17 +1,19 @@
-use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use ensembly_bundle::validate_manifest_relpath;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::format::{Encryptor, PlainReader, SealReport, DEFAULT_CHUNK_SIZE};
+use crate::archive::Archive;
+use crate::format::{Encryptor, SealReport, Sensitivity, DEFAULT_CHUNK_SIZE};
+use crate::index::SearchHit;
 use crate::Error;
 
-const MAX_STORED_BYTES: u64 = 1024 * 1024 * 1024;
+#[cfg(test)]
 const TEXT_LIMIT: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,13 +52,12 @@ struct SumRow {
     status: &'static str,
 }
 
-pub(crate) struct SearchHit {
-    pub path: String,
-    pub line: u64,
-    pub snippet: String,
-}
-
-pub fn seal_dir(input: &Path, output: &Path, unlock: &[u8]) -> Result<SealReport, Error> {
+pub fn seal_dir(
+    input: &Path,
+    output: &Path,
+    unlock: &[u8],
+    sensitivity: Sensitivity,
+) -> Result<SealReport, Error> {
     let input = input.canonicalize()?;
     if !input.is_dir() {
         return Err(Error::Failed("input is not a directory".into()));
@@ -66,7 +67,7 @@ pub fn seal_dir(input: &Path, output: &Path, unlock: &[u8]) -> Result<SealReport
     }
     let paths = collect_paths(&input)?;
     let mut file = File::create(output)?;
-    match seal_paths(&input, &paths, &mut file, unlock) {
+    match seal_paths(&input, &paths, &mut file, unlock, sensitivity) {
         Ok(report) => {
             file.sync_all()?;
             Ok(report)
@@ -80,30 +81,15 @@ pub fn seal_dir(input: &Path, output: &Path, unlock: &[u8]) -> Result<SealReport
 }
 
 pub fn list(path: &Path, unlock: &[u8]) -> Result<Vec<ListedEntry>, Error> {
-    let mut plain = PlainReader::open(File::open(path)?, unlock)?;
-    let mut listed = Vec::new();
-    {
-        let mut archive = tar::Archive::new(&mut plain);
-        for entry in archive.entries().map_err(map_tar)? {
-            let mut entry = entry.map_err(map_tar)?;
-            let (path, directory) = entry_meta(&entry)?;
-            listed.push(ListedEntry {
-                path,
-                size: entry.size(),
-                directory,
-            });
-            io::copy(&mut entry, &mut io::sink()).map_err(map_tar)?;
-        }
-    }
-    plain.drain_tail()?;
-    Ok(listed)
-}
-
-pub fn read_snapshot(path: &Path, unlock: &[u8]) -> Result<Snapshot, Error> {
-    let mut plain = PlainReader::open(File::open(path)?, unlock)?;
-    let snapshot = read_archive(&mut plain)?;
-    plain.drain_tail()?;
-    Ok(snapshot)
+    let archive = Archive::open(path, unlock)?;
+    Ok(archive
+        .entries()
+        .map(|entry| ListedEntry {
+            path: entry.path.clone(),
+            size: entry.size,
+            directory: entry.directory,
+        })
+        .collect())
 }
 
 impl Snapshot {
@@ -208,8 +194,9 @@ fn seal_paths<W: Write>(
     paths: &[String],
     out: &mut W,
     unlock: &[u8],
+    sensitivity: Sensitivity,
 ) -> Result<SealReport, Error> {
-    let mut enc = Encryptor::create(out, unlock, DEFAULT_CHUNK_SIZE)?;
+    let mut enc = Encryptor::create(out, unlock, DEFAULT_CHUNK_SIZE, sensitivity)?;
     {
         let mut builder = tar::Builder::new(&mut enc);
         for rel in paths {
@@ -324,116 +311,12 @@ fn mtime_of(meta: &fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-fn read_archive<R: Read>(plain: &mut PlainReader<R>) -> Result<Snapshot, Error> {
-    let mut archive = tar::Archive::new(plain);
-    let mut files = Vec::new();
-    let mut seen = HashSet::new();
-    let mut stored = 0u64;
-    for entry in archive.entries().map_err(map_tar)? {
-        let mut entry = entry.map_err(map_tar)?;
-        let (path, directory) = entry_meta(&entry)?;
-        if !seen.insert(path.clone()) {
-            return Err(Error::Failed(format!("duplicate path {path}")));
-        }
-        let git_bundle = is_git_bundle(&path);
-        if directory {
-            files.push(MemFile {
-                path,
-                size: 0,
-                sha256: Sha256::digest([]).into(),
-                bytes: None,
-                directory: true,
-                git_bundle,
-                text: false,
-            });
-            continue;
-        }
-        let size = entry.size();
-        if git_bundle {
-            let (hashed, digest) = hash_reader(&mut entry)?;
-            if hashed != size {
-                return Err(Error::Failed(format!("size mismatch for {path}")));
-            }
-            files.push(MemFile {
-                path,
-                size,
-                sha256: digest,
-                bytes: None,
-                directory: false,
-                git_bundle: true,
-                text: false,
-            });
-            continue;
-        }
-        stored = stored
-            .checked_add(size)
-            .ok_or_else(|| Error::Failed("snapshot exceeds RAM limit".into()))?;
-        if stored > MAX_STORED_BYTES || size > MAX_STORED_BYTES {
-            return Err(Error::Failed("snapshot exceeds RAM limit".into()));
-        }
-        let mut bytes = Zeroizing::new(Vec::new());
-        entry.read_to_end(&mut bytes).map_err(map_tar)?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) != size {
-            return Err(Error::Failed(format!("size mismatch for {path}")));
-        }
-        let digest = Sha256::digest(bytes.as_slice());
-        let text = is_text(&path, &bytes);
-        files.push(MemFile {
-            path,
-            size,
-            sha256: digest.into(),
-            bytes: Some(bytes),
-            directory: false,
-            git_bundle: false,
-            text,
-        });
-    }
-    let checksums = checksums_for(&files);
-    Ok(Snapshot { files, checksums })
-}
-
-fn entry_meta<R: Read>(entry: &tar::Entry<'_, R>) -> Result<(String, bool), Error> {
-    let raw = entry.path().map_err(map_tar)?;
-    let text = raw
-        .to_str()
-        .ok_or_else(|| Error::Failed("path is not utf-8".into()))?;
-    let text = text.strip_prefix("./").unwrap_or(text);
-    validate_manifest_relpath(text).map_err(Error::Failed)?;
-    let directory = matches!(entry.header().entry_type(), tar::EntryType::Directory);
-    let regular = matches!(
-        entry.header().entry_type(),
-        tar::EntryType::Regular | tar::EntryType::Continuous
-    );
-    if !directory && !regular {
-        return Err(Error::Failed(format!("unsupported tar entry {text}")));
-    }
-    Ok((text.to_string(), directory))
-}
-
-fn hash_reader<R: Read>(reader: &mut R) -> Result<(u64, [u8; 32]), Error> {
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = reader.read(&mut buf).map_err(map_tar)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total = total
-            .checked_add(u64::try_from(n).unwrap_or(u64::MAX))
-            .ok_or_else(|| Error::Failed("snapshot is too large".into()))?;
-    }
-    let digest = hasher.finalize();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    Ok((total, out))
-}
-
+#[cfg(test)]
 fn is_git_bundle(path: &str) -> bool {
     path == "git-bundles" || path.starts_with("git-bundles/")
 }
 
+#[cfg(test)]
 fn is_text(path: &str, bytes: &[u8]) -> bool {
     if is_git_bundle(path) || binary_extension(path) {
         return false;
@@ -442,6 +325,7 @@ fn is_text(path: &str, bytes: &[u8]) -> bool {
     len <= TEXT_LIMIT && !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
 }
 
+#[cfg(test)]
 fn binary_extension(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     matches!(
@@ -465,6 +349,7 @@ fn binary_extension(path: &str) -> bool {
     )
 }
 
+#[cfg(test)]
 fn checksums_for(files: &[MemFile]) -> Checksums {
     let Some(sums) = files.iter().find(|file| file.path == "SHA256SUMS") else {
         return Checksums {
@@ -545,6 +430,7 @@ fn checksums_for(files: &[MemFile]) -> Checksums {
     report
 }
 
+#[cfg(test)]
 fn split_sum_line(line: &str) -> Option<(String, &str)> {
     if line.len() < 66 || !line.as_bytes()[..64].iter().all(u8::is_ascii_hexdigit) {
         return None;
@@ -563,6 +449,7 @@ fn split_sum_line(line: &str) -> Option<(String, &str)> {
     }
 }
 
+#[cfg(test)]
 fn trim_display(text: &str) -> String {
     let mut owned = text.chars().take(120).collect::<String>();
     if text.chars().count() > 120 {
@@ -603,16 +490,6 @@ fn snippet(line: &str, at: usize, needle_len: usize) -> String {
         out.push_str("...");
     }
     out
-}
-
-fn map_tar(err: io::Error) -> Error {
-    if err.kind() == io::ErrorKind::UnexpectedEof {
-        Error::Failed("truncated snapshot".into())
-    } else if err.kind() == io::ErrorKind::InvalidData {
-        Error::Failed(err.to_string())
-    } else {
-        Error::Io(err)
-    }
 }
 
 #[cfg(test)]
