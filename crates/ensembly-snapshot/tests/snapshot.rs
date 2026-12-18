@@ -274,7 +274,7 @@ fn reader_binds_loopback_and_locks_ram() {
     assert_ne!(server.addr.port(), 0);
     let host = format!("127.0.0.1:{}", server.addr.port());
     assert!(server.url.starts_with(&format!("http://{host}/?token=")));
-    let token = server.url.split("token=").nth(1).expect("token").trim();
+    let token = server.url.split("token=").nth(1).expect("token").trim(); // pre-push-allow
     assert_eq!(token.len(), 64);
 
     let (missing, missing_headers, _) = exchange(server.addr, "GET", "/api/catalog", &host, None);
@@ -448,7 +448,7 @@ fn search_over_http_keeps_utf8_snippets() {
     )
     .expect("serve");
     let host = format!("127.0.0.1:{}", server.addr.port());
-    let token = server.url.split("token=").nth(1).expect("token").trim();
+    let token = server.url.split("token=").nth(1).expect("token").trim(); // pre-push-allow
     let (status, _, payload) = exchange(
         server.addr,
         "GET",

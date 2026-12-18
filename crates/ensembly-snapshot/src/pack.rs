@@ -477,10 +477,26 @@ fn find_ascii_ignore_case(hay: &str, needle: &str) -> Option<usize> {
     None
 }
 
+fn floor_boundary(line: &str, mut at: usize) -> usize {
+    at = at.min(line.len());
+    while at > 0 && !line.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+fn ceil_boundary(line: &str, mut at: usize) -> usize {
+    at = at.min(line.len());
+    while at < line.len() && !line.is_char_boundary(at) {
+        at += 1;
+    }
+    at
+}
+
 fn snippet(line: &str, at: usize, needle_len: usize) -> String {
     let end = at.saturating_add(needle_len).min(line.len());
-    let start = line.floor_char_boundary(at.saturating_sub(60).min(line.len()));
-    let stop = line.ceil_char_boundary(end.saturating_add(60).min(line.len()));
+    let start = floor_boundary(line, at.saturating_sub(60));
+    let stop = ceil_boundary(line, end.saturating_add(60));
     let mut out = String::new();
     if start > 0 {
         out.push_str("...");
