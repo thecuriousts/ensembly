@@ -7,7 +7,8 @@ use ensembly_bundle::validate_manifest_relpath;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::format::{
-    decapsulate, decrypt_chunk, map_read, parse_header, stream_cipher, Sensitivity, HEADER_LEN,
+    decapsulate, decrypt_chunk, map_read, parse_header, stream_cipher, ChunkRole, Sensitivity,
+    HEADER_LEN, MAX_CHUNKS,
 };
 use crate::index::{
     decode_index, find_ascii_ignore_case, is_git_bundle, likely_text, DraftEntry, SearchHit,
@@ -375,12 +376,16 @@ impl Drop for Archive {
 }
 
 fn scan_frames(file: &mut File, chunk_size: u32) -> Result<Vec<FrameLoc>, Error> {
+    let file_len = file.metadata()?.len();
     file.seek(SeekFrom::Start(u64::try_from(HEADER_LEN).unwrap_or(0)))?;
     let mut frames = Vec::new();
     let mut seq = 0u64;
     let mut body_at = 0u64;
     let max_ct = u64::from(chunk_size).saturating_add(16);
     loop {
+        if seq >= MAX_CHUNKS {
+            return Err(Error::Failed("too many chunks".into()));
+        }
         let mut hdr = [0u8; 5];
         match file.read(&mut hdr)? {
             0 if frames.is_empty() => return Err(Error::Failed("truncated snapshot".into())),
@@ -390,15 +395,22 @@ fn scan_frames(file: &mut File, chunk_size: u32) -> Result<Vec<FrameLoc>, Error>
                 file.read_exact(&mut hdr[n..])?;
             }
         }
-        let flag = hdr[0];
+        let role = ChunkRole::parse(hdr[0])?;
+        let flag = role.flag();
         let ct_len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
         if u64::from(ct_len) < 16 || u64::from(ct_len) > max_ct {
             return Err(Error::Failed("chunk length".into()));
         }
         let ct_pos = file.stream_position()?;
+        let end = ct_pos
+            .checked_add(u64::from(ct_len))
+            .ok_or_else(|| Error::Failed("chunk length".into()))?;
+        if end > file_len {
+            return Err(Error::Failed("truncated snapshot".into()));
+        }
         let pt_len = u64::from(ct_len) - 16;
-        let body_mark = if flag == 0 { body_at } else { 0 };
-        if flag == 0 {
+        let body_mark = if role == ChunkRole::Body { body_at } else { 0 };
+        if role == ChunkRole::Body {
             body_at = body_at.saturating_add(pt_len);
         }
         frames.push(FrameLoc {
@@ -409,9 +421,9 @@ fn scan_frames(file: &mut File, chunk_size: u32) -> Result<Vec<FrameLoc>, Error>
             pt_len,
             body_at: body_mark,
         });
-        file.seek(SeekFrom::Current(i64::from(ct_len)))?;
+        file.seek(SeekFrom::Start(end))?;
         seq = seq.saturating_add(1);
-        if flag == 1 {
+        if role == ChunkRole::Final {
             let mut extra = [0u8; 1];
             if file.read(&mut extra)? != 0 {
                 return Err(Error::Failed("trailing bytes after final chunk".into()));
@@ -446,8 +458,8 @@ fn split_sum_line(line: &str) -> Option<(String, &str)> {
 
 fn snippet(line: &str, at: usize, needle_len: usize) -> String {
     let end = at.saturating_add(needle_len).min(line.len());
-    let start = at.saturating_sub(24);
-    let stop = end.saturating_add(24).min(line.len());
+    let start = line.floor_char_boundary(at.saturating_sub(24).min(line.len()));
+    let stop = line.ceil_char_boundary(end.saturating_add(24).min(line.len()));
     let mut out = String::new();
     if start > 0 {
         out.push_str("...");
@@ -469,4 +481,91 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 
 fn usize_u64(value: u64) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn snippet_keeps_utf8_boundaries_at_the_window_edges() {
+        let start_line = format!("å{}hit—tail", "a".repeat(23));
+        let at = start_line.find("hit").expect("hit");
+        assert!(!start_line.is_char_boundary(at.saturating_sub(24)));
+        let start_snip = snippet(&start_line, at, 3);
+        assert!(start_snip.contains("hit"), "{start_snip}");
+
+        let stop_line = format!("hit{}—tail", "b".repeat(22));
+        let stop_snip = snippet(&stop_line, 0, 3);
+        assert!(stop_snip.contains("hit"), "{stop_snip}");
+        assert!(
+            stop_snip.contains('—') || stop_snip.ends_with("..."),
+            "{stop_snip}"
+        );
+
+        let swedish = format!("{}åäö hit — “quote”", "x".repeat(20));
+        let at = swedish.find("hit").expect("hit");
+        let text = snippet(&swedish, at, 3);
+        assert!(text.contains("hit"), "{text}");
+        assert!(text.is_char_boundary(0));
+    }
+
+    fn scan_file(frames: &[(u8, u32, usize)]) -> (tempfile::NamedTempFile, File) {
+        let mut temp = tempfile::NamedTempFile::new().expect("temp");
+        temp.write_all(&[0u8; HEADER_LEN]).expect("header");
+        for (flag, ct_len, payload) in frames {
+            temp.write_all(&[*flag]).expect("flag");
+            temp.write_all(&ct_len.to_be_bytes()).expect("len");
+            temp.write_all(&vec![0u8; *payload]).expect("payload");
+        }
+        temp.flush().expect("flush");
+        let file = File::open(temp.path()).expect("open");
+        (temp, file)
+    }
+
+    #[test]
+    fn scan_rejects_more_than_max_chunks() {
+        let mut frames = Vec::new();
+        for _ in 0..crate::format::MAX_CHUNKS {
+            frames.push((2u8, 16u32, 16usize));
+        }
+        frames.push((1u8, 16u32, 16usize));
+        let (_temp, mut file) = scan_file(&frames);
+        let err = match scan_frames(&mut file, 64 * 1024) {
+            Ok(_) => panic!("scan accepted more than MAX_CHUNKS frames"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("too many"), "{err}");
+    }
+
+    #[test]
+    fn scan_rejects_an_unknown_flag() {
+        let frames = [(3u8, 16u32, 16usize), (2, 16, 16), (1, 16, 16)];
+        let (_temp, mut file) = scan_file(&frames);
+        let err = match scan_frames(&mut file, 64 * 1024) {
+            Ok(_) => panic!("scan accepted flag 3"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("flag"), "{err}");
+
+        let frames = [(255u8, 16u32, 16usize), (2, 16, 16), (1, 16, 16)];
+        let (_temp, mut file) = scan_file(&frames);
+        let err = match scan_frames(&mut file, 64 * 1024) {
+            Ok(_) => panic!("scan accepted flag 255"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("flag"), "{err}");
+    }
+
+    #[test]
+    fn scan_rejects_a_frame_that_runs_past_eof() {
+        let frames = [(2u8, 16u32, 16usize), (0, 40, 8)];
+        let (_temp, mut file) = scan_file(&frames);
+        let err = match scan_frames(&mut file, 64 * 1024) {
+            Ok(_) => panic!("scan accepted a frame past eof"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("truncated"), "{err}");
+    }
 }

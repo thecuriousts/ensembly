@@ -42,7 +42,7 @@ trait Source: Send {
 
 struct Inner {
     source: Option<Box<dyn Source>>,
-    token: String,
+    token: Zeroizing<String>,
     last_used: Instant,
 }
 
@@ -118,7 +118,7 @@ fn serve_source(source: Box<dyn Source>, opts: ServeOpts) -> Result<RunningServe
     let url = format!("http://127.0.0.1:{}/?token={token}", addr.port());
     let state = Arc::new(Mutex::new(Inner {
         source: Some(source),
-        token: token.clone(),
+        token: Zeroizing::new(token.clone()),
         last_used: Instant::now(),
     }));
     let shutdown = Arc::new(AtomicBool::new(false));

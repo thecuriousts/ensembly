@@ -60,7 +60,7 @@ const MAGIC: &[u8; 7] = b"EPQSNAP";
 const VERSION: u8 = 1;
 const MIN_CHUNK: u32 = 64 * 1024;
 const MAX_CHUNK: u32 = 8 * 1024 * 1024;
-const MAX_CHUNKS: u64 = 65_536;
+pub(crate) const MAX_CHUNKS: u64 = 65_536;
 const SALT_LEN: usize = 16;
 const WRAP_NONCE_LEN: usize = 12;
 const WRAP_CT_LEN: usize = 48;
@@ -94,15 +94,15 @@ pub struct VerifyReport {
     pub sha256_hex: String,
 }
 
-#[derive(Clone, Copy)]
-enum ChunkRole {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChunkRole {
     Body,
     Final,
     Index,
 }
 
 impl ChunkRole {
-    fn flag(self) -> u8 {
+    pub(crate) fn flag(self) -> u8 {
         match self {
             Self::Body => 0,
             Self::Final => 1,
@@ -110,7 +110,7 @@ impl ChunkRole {
         }
     }
 
-    fn parse(flag: u8) -> Result<Self, Error> {
+    pub(crate) fn parse(flag: u8) -> Result<Self, Error> {
         match flag {
             0 => Ok(Self::Body),
             1 => Ok(Self::Final),
@@ -227,7 +227,7 @@ impl<'a, W: Write> Encryptor<'a, W> {
         self.seal_body()?;
         let indexer = std::mem::replace(&mut self.indexer, TarIndexer::new());
         let entries = indexer.finish()?;
-        let index = crate::index::encode_index(&entries)?;
+        let index = Zeroizing::new(crate::index::encode_index(&entries)?);
         self.seal_pieces(&index, ChunkRole::Index)?;
         let digest = self.hasher.clone().finalize();
         let mut trailer = [0u8; TRAILER_LEN];
@@ -433,7 +433,10 @@ impl<R: Read> PlainReader<R> {
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
         ct.zeroize();
         match role {
-            ChunkRole::Body => self.take_body(plain.to_vec()).map(|()| true),
+            ChunkRole::Body => {
+                let body = std::mem::take(&mut *plain);
+                self.take_body(body).map(|()| true)
+            }
             ChunkRole::Index => {
                 plain.zeroize();
                 Ok(false)

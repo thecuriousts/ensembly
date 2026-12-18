@@ -32,8 +32,6 @@ x-wing = { version = "=0.1.1", features = ["getrandom", "zeroize"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-hex = "0.4"
-sha2 = "=0.10.9"
 tempfile = "3"
 
 [lints]

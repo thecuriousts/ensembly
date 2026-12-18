@@ -7,7 +7,10 @@ use crate::Error;
 
 pub fn read_unlock() -> Result<Zeroizing<Vec<u8>>, Error> {
     match env::var("ENSEMBLY_UNLOCK") {
-        Ok(value) => unlock_from_text(&value),
+        Ok(value) => {
+            let value = Zeroizing::new(value);
+            unlock_from_text(&value)
+        }
         Err(env::VarError::NotPresent) => prompt_unlock(),
         Err(env::VarError::NotUnicode(_)) => {
             Err(Error::Failed("ENSEMBLY_UNLOCK is not unicode".into()))
@@ -29,7 +32,7 @@ fn prompt_unlock() -> Result<Zeroizing<Vec<u8>>, Error> {
             "set ENSEMBLY_UNLOCK or run from a terminal".into(),
         ));
     }
-    let pw = rpassword::prompt_password("Passphrase: ").map_err(Error::Io)?;
+    let pw = Zeroizing::new(rpassword::prompt_password("Passphrase: ").map_err(Error::Io)?);
     let _ = io::stdout().flush();
     unlock_from_text(&pw)
 }

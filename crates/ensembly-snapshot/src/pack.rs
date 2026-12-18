@@ -479,8 +479,8 @@ fn find_ascii_ignore_case(hay: &str, needle: &str) -> Option<usize> {
 
 fn snippet(line: &str, at: usize, needle_len: usize) -> String {
     let end = at.saturating_add(needle_len).min(line.len());
-    let start = at.saturating_sub(60);
-    let stop = (end.saturating_add(60)).min(line.len());
+    let start = line.floor_char_boundary(at.saturating_sub(60).min(line.len()));
+    let stop = line.ceil_char_boundary(end.saturating_add(60).min(line.len()));
     let mut out = String::new();
     if start > 0 {
         out.push_str("...");
@@ -543,5 +543,19 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "memory/facts.md");
         assert_eq!(hits[0].line, 1);
+    }
+
+    #[test]
+    fn search_snippet_keeps_utf8_boundaries() {
+        let start_line = format!("å{}hit—tail\n", "a".repeat(59));
+        let stop_line = format!("hit{}—tail\n", "b".repeat(58));
+        let swedish = "åäö hit — “quote”\n";
+        let body = format!("{start_line}{stop_line}{swedish}");
+        let snap = Snapshot::fixture(&[("pages/utf8.md", body.as_bytes())]);
+        let hits = snap.search("hit");
+        assert_eq!(hits.len(), 3, "{hits:?}");
+        for hit in &hits {
+            assert!(hit.snippet.contains("hit"), "{}", hit.snippet);
+        }
     }
 }

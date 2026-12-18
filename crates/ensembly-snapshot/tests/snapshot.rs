@@ -9,7 +9,6 @@ use ensembly_snapshot::{
     list, seal_dir, seal_stream, serve_archive, verify, Error, Sensitivity, ServeOpts,
     TerminalReader, DEFAULT_CHUNK_SIZE, FORMAT, HEADER_LEN, SENSITIVITY_OFFSET,
 };
-use sha2::{Digest, Sha256};
 
 const UNLOCK: &[u8] = b"snapshot-passphrase";
 
@@ -67,8 +66,14 @@ fn build_shared() -> Shared {
     write_rel(dir.path(), "x-archive.js", b"const host = \"laptop-1\";\n");
     let sums = format!(
         "{}\n{}\n{}  missing.txt\n",
-        sum_line("pages/hello.md", hello),
-        sum_line("memory/facts.md", facts),
+        sum_line(
+            "pages/hello.md",
+            "1d5983d4eb03372345003ab75e5a19c79d6c09bb9e70979ea1f183e5e90143c6",
+        ),
+        sum_line(
+            "memory/facts.md",
+            "8c717e1d173bf17bd4d381fbdfc026058bc31d61c7352b9af4cad13ec4225afe",
+        ),
         "ab".repeat(32),
     );
     write_rel(dir.path(), "SHA256SUMS", sums.as_bytes());
@@ -94,8 +99,8 @@ fn write_rel(root: &Path, rel: &str, bytes: &[u8]) {
     fs::write(path, bytes).expect("write");
 }
 
-fn sum_line(path: &str, bytes: &[u8]) -> String {
-    format!("{}  {path}", hex::encode(Sha256::digest(bytes)))
+fn sum_line(path: &str, digest: &str) -> String {
+    format!("{digest}  {path}")
 }
 
 #[test]
@@ -420,6 +425,41 @@ fn open_refuses_sensitive_and_serves_standard() {
     )
     .expect("standard open");
     assert_eq!(server.addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+}
+
+#[test]
+fn search_over_http_keeps_utf8_snippets() {
+    let _turn = scrypt_turn();
+    let root = tempfile::tempdir().expect("tempdir");
+    let dir = root.path().join("in");
+    fs::create_dir(&dir).expect("mkdir");
+    let start_line = format!("å{}hit—tail\n", "a".repeat(23));
+    let stop_line = format!("hit{}—tail\n", "b".repeat(22));
+    let body = format!("{start_line}{stop_line}åäö hit — “quote”\n");
+    fs::write(dir.join("pages.md"), body.as_bytes()).expect("write");
+    let snap = root.path().join("utf8.pqsnap");
+    seal_dir(&dir, &snap, UNLOCK, Sensitivity::Standard).expect("seal");
+    let server = serve_archive(
+        &snap,
+        UNLOCK,
+        ServeOpts {
+            idle: Duration::from_secs(8),
+        },
+    )
+    .expect("serve");
+    let host = format!("127.0.0.1:{}", server.addr.port());
+    let token = server.url.split("token=").nth(1).expect("token").trim();
+    let (status, _, payload) = exchange(
+        server.addr,
+        "GET",
+        &format!("/api/search?q=hit&token={token}"),
+        &host,
+        None,
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&payload));
+    let text = String::from_utf8_lossy(&payload);
+    assert!(text.contains("pages.md"), "{text}");
+    assert!(text.contains("hit"), "{text}");
 }
 
 #[test]

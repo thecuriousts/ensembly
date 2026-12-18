@@ -169,7 +169,7 @@ impl TerminalReader {
             writeln!(out, "{mark} {path}").map_err(Error::Io)?;
         }
         if !self.view.is_empty() {
-            let text = String::from_utf8_lossy(&self.view);
+            let text = sanitize_preview(&String::from_utf8_lossy(&self.view));
             writeln!(out, "-----").map_err(Error::Io)?;
             writeln!(out, "{text}").map_err(Error::Io)?;
         }
@@ -216,6 +216,48 @@ fn section_match(section: usize, path: &str, git_bundle: bool, query: &str) -> b
     }
 }
 
+fn sanitize_preview(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}' {
+                            break;
+                        }
+                        if next == '\u{1b}' {
+                            if chars.peek() == Some(&'\\') {
+                                chars.next();
+                            }
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch == '\n' || ch == '\t' || !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn read_line(stdin: &mut impl Read) -> Result<String, Error> {
     let mut line = String::new();
     let mut byte = [0u8; 1];
@@ -238,14 +280,18 @@ struct RawMode {
 
 impl RawMode {
     fn enter() -> Self {
+        // SAFETY: isatty only inspects STDIN_FILENO and does not write memory.
         let tty = unsafe { libc::isatty(libc::STDIN_FILENO) };
         if tty == 0 {
             return Self {
                 active: false,
+                // SAFETY: termios is a C integer struct; a zeroed value is only stored, never read, on this path.
                 original: unsafe { std::mem::zeroed() },
             };
         }
+        // SAFETY: termios is a C integer struct; tcgetattr fills every field before any read.
         let mut original = unsafe { std::mem::zeroed() };
+        // SAFETY: `original` is a writable termios and STDIN_FILENO is this process stdin.
         let got = unsafe { libc::tcgetattr(libc::STDIN_FILENO, &raw mut original) };
         if got != 0 {
             return Self {
@@ -254,7 +300,9 @@ impl RawMode {
             };
         }
         let mut raw = original;
+        // SAFETY: `raw` was copied from a termios filled by tcgetattr.
         unsafe { libc::cfmakeraw(&raw mut raw) };
+        // SAFETY: `raw` is initialized and STDIN_FILENO is this process stdin.
         let set = unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw const raw) };
         if set != 0 {
             return Self {
@@ -272,9 +320,24 @@ impl RawMode {
 impl Drop for RawMode {
     fn drop(&mut self) {
         if self.active {
+            // SAFETY: `self.original` was filled by tcgetattr before raw mode, and stdin is still open.
             unsafe {
                 libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw const self.original);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_preview;
+
+    #[test]
+    fn preview_strips_ansi_and_control_bytes() {
+        let raw = "ok\u{1b}[31mred\u{1b}[0m\u{7}\nåäö\t—";
+        let clean = sanitize_preview(raw);
+        assert_eq!(clean, "okred\nåäö\t—");
+        assert!(!clean.contains('\u{1b}'));
+        assert!(!clean.contains('\u{7}'));
     }
 }
