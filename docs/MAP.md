@@ -72,6 +72,16 @@ Memory is **auxiliary** — kernel never delegates control decisions to it.
 | **Export pack (E4)** | `evalbench export --tasks DIR --traces T --commit SHA [--pulse-pack P \| --pulse-db DB --exported-at T --host H] --out X` · flowingstack `bin/record-view X` | One canonical-JSON file (`evalbench-export-v1`): per run the score, first-pass count, dataset hash and models; per task the result, tokens, model and prompt; the commit the traces came from; and the E2 canonical pulse pack with its hashes. The store is opened read-only. Golden: `crates/evalbench-cli/exports/e1-replay-001.export.json` (synthetic E1 replay). `record-view` prints task, result, tokens and SHA, and fails when a run disagrees with its rows |
 | **Tests** | `cargo test -p evalbench-core -p evalbench-cli` | Port, differential vs Python (needs `python3`), examples where Rust's strict schema rejects input Python tolerates, P1/P2 bounded proofs with broken variants |
 
+### 1.5 `crates/ensembly-snapshot`
+
+| Capability | Entry | What you get |
+|------------|-------|--------------|
+| **Recovery snapshot** | `ensembly-snapshot seal --in DIR --out FILE.pqsnap` | `ensembly-pqsnap-v1`: GNU tar streamed under X-Wing (`ML-KEM-768` + `X25519`), HKDF-SHA256, and AES-256-GCM. The 32-byte seed uses the kernel's scrypt + AES-256-GCM wrap |
+| **Check** | `ensembly-snapshot verify FILE.pqsnap`, `ensembly-snapshot ls FILE.pqsnap` | Decrypt every chunk, check the tar SHA-256, list sizes. No archive bytes written to disk |
+| **Loopback reader** | `ensembly-snapshot open FILE.pqsnap [--idle-timeout-secs 1800]` | RAM-only reader bound to `127.0.0.1`. Prints `http://127.0.0.1:<port>/?token=<hex>`. Lock, idle, or SIGINT/SIGTERM drops the plaintext |
+
+Passphrase: `ENSEMBLY_UNLOCK`, or a no-echo terminal prompt. No passphrase flag. Same container on Linux (`laptop-1`) and macOS (`mac-mini`). Usage: [crates/ensembly-snapshot/README.md](../crates/ensembly-snapshot/README.md).
+
 ---
 
 ## 2. Pulse sync topology
@@ -100,6 +110,7 @@ cargo run -p ensembly-kernel -- pulse-pack import --pack ~/sync/pulse/bot.pulse.
 | `crates/ensembly-kernel/` | Control SoT: S, G, CP, MsgBus, runtime, store, privacy, backup, pulse-pack |
 | `crates/ensembly-memory/` | Episodic CRDT, coherence engine |
 | `crates/ensembly-agents/` | MCP satellite, inference provider trait |
+| `crates/ensembly-snapshot/` | Sealed recovery snapshots and the `127.0.0.1` reader. Does not own the ops database |
 | `crates/evalbench-core/`, `crates/evalbench-cli/` | evalbench E1: frozen synthetic task set, gap checker, trace schema, first-pass score |
 | **external: [participatory-mesh](https://github.com/thecuriousts/participatory-mesh)** | Multi-device CommandFabric: after ensembly authorizes/claims, dispatch allowlisted work onto another participant. Raises execution reach; not life SoT — [thinking/mesh-bridge-2026-09-08.md](thinking/mesh-bridge-2026-09-08.md) |
 

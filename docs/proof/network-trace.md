@@ -5,6 +5,8 @@ ensembly commit: `d62cf28d047c3d131debb672663e804f3cfb88c1` (master), crate `ens
 
 **Result.** After install, `ensembly init`, `ensembly doctor --offline`, the runtime and pulse-pack commands, and `ensembly-mcp` made **no network connections**, on Linux or macOS. Online `ensembly doctor`'s only network call is `git ls-remote` to github.com:443, to look for a newer release tag. Install-time downloads came only from rustup (`sh.rustup.rs`, `static.rust-lang.org`), GitHub (`git clone`) and crates.io (`index.crates.io`, `static.crates.io`).
 
+`ensembly-snapshot open`, added after this trace, listens on `127.0.0.1` only and does not open outbound connections. The tables below are for commit `d62cf28`.
+
 ## Method
 
 Two independent views on Linux, one kernel-enforced view on macOS.

@@ -4,6 +4,7 @@ members = [
     "crates/ensembly-paths",
     "crates/ensembly-bundle",
     "crates/ensembly-kernel",
+    "crates/ensembly-snapshot",
     "crates/ensembly-opportunity-finder",
     "crates/ensembly-memory",
     "crates/ensembly-agents",

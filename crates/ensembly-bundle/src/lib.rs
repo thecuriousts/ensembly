@@ -29,6 +29,7 @@ pub use merge::{
 };
 pub use path_safety::{
     bundle_file_path, refuse_symlink_in_target, restore_dest_path, validate_manifest_paths,
+    validate_manifest_relpath,
 };
 pub use safe_io::copy_nofollow;
 pub use section::{

@@ -1,0 +1,39 @@
+[package]
+name = "ensembly-snapshot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sealed recovery snapshots (ensembly-pqsnap-v1) and a loopback reader"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ensembly-snapshot"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = { version = "=0.10.3", features = ["zeroize"] }
+clap = { version = "4", features = ["derive"] }
+ensembly-bundle = { path = "../ensembly-bundle" }
+ensembly-kernel = { path = "../ensembly-kernel" }
+hex = "0.4"
+hkdf = "=0.12.4"
+rand = "0.8"
+rpassword = "7"
+serde_json = "1"
+sha2 = "=0.10.9"
+signal-hook = "0.3"
+tar = "0.4"
+thiserror = "2"
+x-wing = { version = "=0.1.1", features = ["getrandom", "zeroize"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+hex = "0.4"
+sha2 = "=0.10.9"
+tempfile = "3"
+
+[lints]
+workspace = true
