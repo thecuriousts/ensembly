@@ -98,7 +98,10 @@ Optional **local-model layer** (call contract, code → local model → cloud-re
 cargo test -p ensembly-kernel
 cargo test -p ensembly-memory
 cargo build -p ensembly-agents --bin ensembly-mcp
+cargo test -p ensembly-snapshot
 ```
+
+Recovery snapshots (`ensembly-pqsnap-v1`), the terminal reader, and the RAM-only `127.0.0.1` reader for standard archives: [`crates/ensembly-snapshot/README.md`](crates/ensembly-snapshot/README.md).
 
 ### Runtime
 
@@ -172,6 +175,7 @@ flowchart LR
 crates/ensembly-kernel/   authorize/claim · MsgBus · SQLite · pulse-pack
 crates/ensembly-memory/   episodic CRDT (aux)
 crates/ensembly-agents/   ensembly-mcp (read-only)
+crates/ensembly-snapshot/ pqsnap seal, terminal reader, and 127.0.0.1 reader
 docs/                     charter · MAP · PLAYBOOK · portable-bundle · mesh bridge · scoreboard
 marketplaces/             flowingstack (cursor) · ensembly (grokbot)
 prototype/                parked — not product

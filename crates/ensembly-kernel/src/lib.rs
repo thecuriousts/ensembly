@@ -104,7 +104,10 @@ pub use turn::{
     ChannelPulseIr, ContextFrame, FocusItem, FocusPlan, ScheduleSlot, CHANNEL_IR_VERSION,
 };
 pub use uncertainty_dive::{plan_dive, DiveReport, DEFAULT_PROBE_BUDGET, DIVE_IR_VERSION};
-pub use vault::{export_denied_for_class, reseal, seal, unseal, SealedBlob, VAULT_SUITE};
+pub use vault::{
+    export_denied_for_class, reseal, seal, unseal, unwrap_xwing_seed, wrap_xwing_seed, SealedBlob,
+    VaultError, WrappedSeed, VAULT_SUITE,
+};
 pub use writer::{KernelWriter, WriterError};
 #[cfg(feature = "opportunity-finder")]
 pub use writer_decision::DecisionWriteReceipt;

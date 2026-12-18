@@ -243,6 +243,36 @@ pub fn reseal(blob: &SealedBlob, unlock: &[u8]) -> Result<SealedBlob, VaultError
     Ok(fresh)
 }
 
+/// Wrap a 32-byte X-Wing seed under scrypt(unlock) + AES-256-GCM.
+///
+/// # Errors
+///
+/// Returns [`VaultError::UnlockDenied`] when `unlock` is empty, and
+/// [`VaultError::Crypto`] when the cipher cannot be built.
+pub fn wrap_xwing_seed(seed: &[u8; 32], unlock: &[u8]) -> Result<WrappedSeed, VaultError> {
+    if unlock.is_empty() {
+        return Err(VaultError::UnlockDenied);
+    }
+    wrap_seed(seed, unlock)
+}
+
+/// Recover a 32-byte X-Wing seed wrapped by [`wrap_xwing_seed`].
+///
+/// # Errors
+///
+/// Returns [`VaultError::UnlockDenied`] when `unlock` is empty or wrong, and
+/// [`VaultError::Malformed`] when the wrap is not a scrypt envelope of 32 bytes.
+pub fn unwrap_xwing_seed(
+    wrapped: &WrappedSeed,
+    unlock: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    if unlock.is_empty() {
+        return Err(VaultError::UnlockDenied);
+    }
+    let (_sk, seed) = unwrap_seed(wrapped, unlock)?;
+    Ok(seed)
+}
+
 /// Export-deny classifier for finance/medical/identity class (share IR).
 pub fn export_denied_for_class(class: &str) -> bool {
     matches!(
@@ -430,6 +460,23 @@ mod tests {
         );
         assert!(matches!(
             unseal(&blob, b"wrong").unwrap_err(),
+            VaultError::UnlockDenied
+        ));
+    }
+
+    #[test]
+    fn exported_seed_wrap_roundtrip() {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        let wrapped = wrap_xwing_seed(&seed, b"passphrase").unwrap();
+        let opened = unwrap_xwing_seed(&wrapped, b"passphrase").unwrap();
+        assert_eq!(&*opened, &seed);
+        assert!(matches!(
+            unwrap_xwing_seed(&wrapped, b"nope").unwrap_err(),
+            VaultError::UnlockDenied
+        ));
+        assert!(matches!(
+            wrap_xwing_seed(&seed, b"").unwrap_err(),
             VaultError::UnlockDenied
         ));
     }
