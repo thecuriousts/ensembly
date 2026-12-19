@@ -493,7 +493,7 @@ def validate_decision(record):
     return findings
 
 
-def validate_tables(schema, tables):
+def _validate_walk(schema):
     findings = []
     limit = schema.get("walk", {}).get("retry_limit")
     if limit != 2:
@@ -501,6 +501,11 @@ def validate_tables(schema, tables):
     states = schema.get("walk", {}).get("states")
     if states != MIN_SCHEMA["walk"]["states"]:
         findings.append("bad-schema: states")
+    return findings
+
+
+def _validate_row_keys(tables):
+    findings = []
     for name, spec in TABLES.items():
         rows = tables.get(name)
         if rows is None:
@@ -517,9 +522,20 @@ def validate_tables(schema, tables):
                 findings.append(f"bad-status: {name} {row['status']}")
             if "origin" in row and row["origin"] not in ORIGINS:
                 findings.append(f"bad-origin: {name} {row['origin']}")
-    if any(name not in tables for name in TABLES):
-        return findings
+    return findings
 
+
+def _home_marker():
+    return "/" + "home" + "/"
+
+
+def _skill_path_is_bad(path):
+    parts = path.split("/")
+    return ".." in parts or parts[0] == "" or path.startswith("/") or _home_marker() in path
+
+
+def _validate_skills(tables):
+    findings = []
     skill_ids = {row["id"] for row in tables["skills"]}
     triggers = {}
     for row in tables["skills"]:
@@ -531,8 +547,7 @@ def validate_tables(schema, tables):
             findings.append(f"bad-source: {row['source']}")
         if not HASH_TEXT.fullmatch(row["content_hash"]):
             findings.append(f"bad-hash: {row['id']}")
-        parts = row["path"].split("/")
-        if ".." in parts or parts[0] == "" or row["path"].startswith("/") or "/home/" in row["path"]:
+        if _skill_path_is_bad(row["path"]):
             findings.append(f"bad-path: {row['path']}")
         if row["source"] == "reference" and not (
             row["path"].startswith("reference/skills/") and row["path"].endswith("/SKILL.md")
@@ -546,7 +561,11 @@ def validate_tables(schema, tables):
     for token, ids in sorted(triggers.items()):
         if len(ids) > 1:
             findings.append(f"overlapping-triggers: {token}")
+    return findings, skill_ids
 
+
+def _validate_forests(tables, skill_ids):
+    findings = []
     forests = {row["forest"]: row for row in _active(tables["forests"])}
     entries_seen = set()
     for row in _active(tables["forests"]):
@@ -557,15 +576,17 @@ def validate_tables(schema, tables):
         if row["entry_skill"] in entries_seen:
             findings.append(f"duplicate-name: forest-entry {row['entry_skill']}")
         entries_seen.add(row["entry_skill"])
+    return findings, forests
 
+
+def _validate_entries(tables, forests):
+    findings = []
     patterns = []
     for row in _active(tables["entries"]):
         if not INTENT_TEXT.fullmatch(row["intent_pattern"]):
             findings.append(f"bad-intent: {row['intent_pattern']}")
         forest = forests.get(row["forest"])
-        if forest is None:
-            findings.append(f"bad-entry: {row['intent_pattern']}")
-        elif row["entry_skill"] != forest["entry_skill"]:
+        if forest is None or row["entry_skill"] != forest["entry_skill"]:
             findings.append(f"bad-entry: {row['intent_pattern']}")
         patterns.append(row["intent_pattern"])
     for left_index, left in enumerate(patterns):
@@ -574,7 +595,11 @@ def validate_tables(schema, tables):
             right_tokens = _tokens(right)
             if left_tokens <= right_tokens or right_tokens <= left_tokens:
                 findings.append(f"overlapping-triggers: {left} | {right}")
+    return findings
 
+
+def _validate_next(tables, skill_ids):
+    findings = []
     for row in _active(tables["next"]):
         if not ID_TEXT.fullmatch(row["from_skill"]) or not ID_TEXT.fullmatch(row["condition"]):
             findings.append(f"bad-id: {row['from_skill']}")
@@ -584,16 +609,41 @@ def validate_tables(schema, tables):
             findings.append(f"missing-skill: {row['to_skill']}")
         if row["to_skill"] != "stop" and not ID_TEXT.fullmatch(row["to_skill"]):
             findings.append(f"bad-id: {row['to_skill']}")
+    return findings
 
+
+def _validate_guard_rows(tables, skill_ids):
+    findings = []
     for row in _active(tables["guards"]):
         if row["skill"] not in skill_ids:
             findings.append(f"missing-skill: {row['skill']}")
+    return findings
 
+
+def _validate_harness_map(tables):
+    findings = []
     harnesses = [row["harness"] for row in tables["harness_map"]]
     if harnesses != list(HARNESSES) and sorted(harnesses) != sorted(HARNESSES):
         findings.append("bad-harness: map")
     if len(harnesses) != len(set(harnesses)) or set(harnesses) != set(HARNESSES):
         findings.append("bad-harness: map")
+    return findings
+
+
+def validate_tables(schema, tables):
+    findings = []
+    findings.extend(_validate_walk(schema))
+    findings.extend(_validate_row_keys(tables))
+    if any(name not in tables for name in TABLES):
+        return findings
+    skill_findings, skill_ids = _validate_skills(tables)
+    findings.extend(skill_findings)
+    forest_findings, forests = _validate_forests(tables, skill_ids)
+    findings.extend(forest_findings)
+    findings.extend(_validate_entries(tables, forests))
+    findings.extend(_validate_next(tables, skill_ids))
+    findings.extend(_validate_guard_rows(tables, skill_ids))
+    findings.extend(_validate_harness_map(tables))
     return findings
 
 
@@ -1140,48 +1190,72 @@ def _write_port(data_root, skill_id, script):
     return f"ported/{skill_id}"
 
 
+def _selection_root_is_bad(root_value):
+    return _home_marker() in root_value or root_value.startswith("/") or ".." in root_value.split("/")
+
+
+def _selection_port_findings(row, root):
+    findings = []
+    if row["decision"] == "blocked":
+        if row["reason"] != "port blocked: license" or row["port_path"] != "none":
+            findings.append(f"bad-port: {row['skill']}")
+        if (root / "ported" / row["skill"]).exists():
+            findings.append(f"bad-port: {row['skill']}")
+        return findings
+    if row["decision"] == "convert":
+        if row["convert_to"] not in ("workflow", "script", "test") or row["port_path"] == "none":
+            findings.append(f"bad-port: {row['skill']}")
+        port = root / row["port_path"]
+        tests = list(port.glob("test_*.py")) if port.is_dir() else []
+        if not tests:
+            findings.append(f"missing-port: {row['skill']}")
+        return findings
+    if row["port_path"] != "none" or row["convert_to"] != "none":
+        findings.append(f"bad-port: {row['skill']}")
+    return findings
+
+
+def _selection_reason_findings(row):
+    findings = []
+    if row["reason"] == "":
+        findings.append(f"bad-reason: {row['skill']}")
+    if row["decision"] == "reject" and not (
+        row["reason"] == "fit" or row["reason"] == "quality" or row["reason"].startswith("duplicate of ")
+    ):
+        findings.append(f"bad-reason: {row['skill']}")
+    if row["decision"] == "keep" and not row["reason"].startswith("fit "):
+        findings.append(f"bad-reason: {row['skill']}")
+    return findings
+
+
+def _selection_row_findings(row, root, seen):
+    findings = []
+    key = tuple(row[field] for field in SELECTION_SPEC["key"])
+    if key in seen:
+        findings.append(f"duplicate-name: selection {row['skill']}")
+    seen.add(key)
+    if row["source"] not in ("user", "own-plugin", "marketplace"):
+        findings.append(f"bad-source: {row['source']}")
+    if row["harness"] not in HARNESSES:
+        findings.append(f"bad-harness: {row['harness']}")
+    if not ID_TEXT.fullmatch(row["skill"]):
+        findings.append(f"bad-id: {row['skill']}")
+    if row["decision"] not in DECISIONS:
+        findings.append(f"bad-decision: {row['decision']}")
+    if row["convert_to"] not in CONVERT_TO:
+        findings.append(f"bad-convert: {row['convert_to']}")
+    if _selection_root_is_bad(row["root"]):
+        findings.append(f"bad-path: {row['root']}")
+    findings.extend(_selection_reason_findings(row))
+    findings.extend(_selection_port_findings(row, root))
+    return findings
+
+
 def _validate_selection(rows, root):
     findings = []
     seen = set()
     for row in rows:
-        key = tuple(row[field] for field in SELECTION_SPEC["key"])
-        if key in seen:
-            findings.append(f"duplicate-name: selection {row['skill']}")
-        seen.add(key)
-        if row["source"] not in ("user", "own-plugin", "marketplace"):
-            findings.append(f"bad-source: {row['source']}")
-        if row["harness"] not in HARNESSES:
-            findings.append(f"bad-harness: {row['harness']}")
-        if not ID_TEXT.fullmatch(row["skill"]):
-            findings.append(f"bad-id: {row['skill']}")
-        if row["decision"] not in DECISIONS:
-            findings.append(f"bad-decision: {row['decision']}")
-        if row["convert_to"] not in CONVERT_TO:
-            findings.append(f"bad-convert: {row['convert_to']}")
-        if "/home/" in row["root"] or row["root"].startswith("/") or ".." in row["root"].split("/"):
-            findings.append(f"bad-path: {row['root']}")
-        if row["reason"] == "":
-            findings.append(f"bad-reason: {row['skill']}")
-        if row["decision"] == "blocked":
-            if row["reason"] != "port blocked: license" or row["port_path"] != "none":
-                findings.append(f"bad-port: {row['skill']}")
-            if (root / "ported" / row["skill"]).exists():
-                findings.append(f"bad-port: {row['skill']}")
-        elif row["decision"] == "convert":
-            if row["convert_to"] not in ("workflow", "script", "test") or row["port_path"] == "none":
-                findings.append(f"bad-port: {row['skill']}")
-            port = root / row["port_path"]
-            tests = list(port.glob("test_*.py")) if port.is_dir() else []
-            if not tests:
-                findings.append(f"missing-port: {row['skill']}")
-        elif row["port_path"] != "none" or row["convert_to"] != "none":
-            findings.append(f"bad-port: {row['skill']}")
-        if row["decision"] == "reject" and not (
-            row["reason"] == "fit" or row["reason"] == "quality" or row["reason"].startswith("duplicate of ")
-        ):
-            findings.append(f"bad-reason: {row['skill']}")
-        if row["decision"] == "keep" and not row["reason"].startswith("fit "):
-            findings.append(f"bad-reason: {row['skill']}")
+        findings.extend(_selection_row_findings(row, root, seen))
     return findings
 
 
