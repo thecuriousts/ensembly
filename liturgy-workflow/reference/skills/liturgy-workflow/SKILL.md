@@ -29,15 +29,16 @@ Init writes files. A prose plan does not finish Init.
 
 ## Lifecycle P0 → P6 → V → P7
 
-P0 := (problem, users_human∪agent, action*, metrics[1..3], kill).
-P1 := Screen 1 only ∧ single-viewport ∧ example ∧ BDD ≺ code.
-P2 := Screen_{n+1} only if Screen_n demands it ∧ transition matrix ∧ state machine.
-P3 := ∀ empty view: CTA_next ∧ example.
-P4 := desktop ⊥ tablet ⊥ mobile. Ship primary platform first.
-P5 := flow ≠ plumbing. |files| minimal. Adapter only at third caller.
-P6 := mutate ∧ coverage ∧ CRAP ∧ adaptate(error, offline, timeout, partial) ∧ a11y ∧ privacy ∧ log ∧ rollback.
+P0 := (problem, actors_{human∪agent}, action*, metrics[1..3], kill).
+P1 := Surface_1 only (primary entry: command, API, op, or screen) ∧ bounded scope ∧ worked example ∧ BDD ≺ code.
+P2 := Surface_{n+1} only when Surface_n demands it ∧ state machine M ∧ transition matrix.
+P3 := ∀ zero/uninitialized state: actionable next step ∧ worked example.
+P4 := target_i ⊥ target_j (native per OS, runtime, or form-factor). Ship primary target first.
+P5 := flow ≠ plumbing ∧ |files| minimal ∧ adapter only at 3rd caller ∧ zero dead code.
+P6 := adaptate(error, offline, timeout, partial) ∧ security/privacy ∧ observability ∧ versioning ∧ rollback.
 V := Validation Phase between Building and Releasing.
-P7 := human E2E ∧ agent E2E ∧ metrics(P0) ∧ subtract unused work.
+P7 := E2E(human ∧ agent) ∧ metrics(P0) ∧ subtract unused work.
+Ref(Web/UI) := docs/liturgy/NEW-PRODUCT-BUILD-PROCEDURE.md (single-viewport Screen 1, desktop ⊥ tablet ⊥ mobile, empty-view CTA, a11y).
 Loop := BDD ≺ design ≺ code; T_blind ≺ implementation; red then green; mutate; coverage; CRAP.
 Depth := docs/liturgy/NEW-PRODUCT-BUILD-PROCEDURE.md.
 
