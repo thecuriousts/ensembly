@@ -1,11 +1,11 @@
 ---
 name: liturgy-workflow
 description: >-
-  Runs Liturgy Workflow for a new product build: Phases 0-7, BDD, blind TDD,
-  and the Validation Phase of layered verification between Building and
-  Releasing. Use for a new product build, layered verification, Screen 1
-  design, or a PR that must prove behavior before release. Points to
-  docs/liturgy/NEW-PRODUCT-BUILD-PROCEDURE.md and
+  Runs Liturgy Workflow for a new product build: Liturgy Guard project init,
+  Phases 0-7, BDD, blind TDD, and the Validation Phase of layered verification
+  between Building and Releasing. Use for project init, a new product build,
+  layered verification, Screen 1 design, or a PR that must prove behavior
+  before release. Points to docs/liturgy/NEW-PRODUCT-BUILD-PROCEDURE.md and
   docs/liturgy/liturgy-workflow-validation.md. Liturgy Guard runs CI.
   adaptate runs at runtime.
 ---
@@ -21,7 +21,7 @@ Liturgy Guard    : CI and pre-push enforcement
 adaptate         : runtime enforcement
 
 // Order
-Phase 0 → 1 → 2 → 3 → 4 → 5 → 6 → Validation Phase → Phase 7
+Init (once per project) → Phase 0 → 1 → 2 → 3 → 4 → 5 → 6 → Validation Phase → Phase 7
 ```
 
 **Mission:** Start a product from the primary action, prove behavior, then cut what does not earn its keep.
@@ -32,9 +32,10 @@ Phase 0 → 1 → 2 → 3 → 4 → 5 → 6 → Validation Phase → Phase 7
 
 | Use | Skip |
 |-----|------|
-| New product build, first screen, or first thin slice | A one-line typo with a known path |
-| Layered verification between Building and Releasing | A Liturgy Guard CI failure with no product-build question |
-| A PR that needs BDD, blind TDD, mutation, coverage, and CRAP | Runtime stream repair that belongs only to `adaptate` |
+| Project `init`, or an update to a repo's Liturgy Guard checks | A one-line typo with a known path |
+| New product build, first screen, or first thin slice | A Liturgy Guard CI failure with no product-build question |
+| Layered verification between Building and Releasing | Runtime stream repair that belongs only to `adaptate` |
+| A PR that needs BDD, blind TDD, mutation, coverage, and CRAP | |
 
 ---
 
@@ -55,6 +56,9 @@ Phase 0 → 1 → 2 → 3 → 4 → 5 → 6 → Validation Phase → Phase 7
 5. Open the two docs named above when a phase needs full depth.
    Why: Those files are the single home for the long procedure and the entry artifact.
 
+6. Treat `liturgy-workflow` as the only default skill a project needs.
+   Why: Project-specific skills may sit beside it. Building a skill forest with `prompts/refresh.prompt.md` is optional.
+
 ---
 
 ## Enforcement
@@ -69,6 +73,174 @@ Liturgy Workflow sets the sequence. Liturgy Guard and `adaptate` supply the auto
 
 3. Route runtime errors through `adaptate`.
    Why: High-throughput agent streams must fail cleanly and leave UI controls usable.
+
+---
+
+## Liturgy Guard Project init Contract
+
+Run this contract once per project, or when updating a repo's guardrails. Write the files. Then run the commands. A prose plan does not finish `init`.
+
+### 1. Repo inspection and placement
+
+1. Read the stack files that exist: `package.json`, `Cargo.toml`, `pyproject.toml`, `.github/workflows/`, existing tests, and existing hooks.
+   Why: Placement follows the repo that is already there.
+
+2. Declare this placement map for the repo, then write it into `docs/liturgy-guard-placement.md`:
+
+| What | Where |
+|------|--------|
+| BDD specs | `tests/bdd/` |
+| Blind TDD | `tests/tdd/` |
+| Model-based tests | `tests/mbt/` |
+| Property tests | `tests/pbt/` |
+| Guard scripts | `scripts/liturgy-guard.sh` and `scripts/liturgy-guard.*` layer scripts |
+| CI | `.github/workflows/liturgy-guard.yml` |
+| Reviewable invariants | `docs/invariants.md` |
+| Pre-push | `.git/hooks/pre-push` or the repo's existing hook runner |
+
+   Why: One map tells the next agent where each proof lives.
+
+3. If the repo already has a test tree, keep those tests and add the four directories above. Move a test only when its layer is clear.
+   Why: A forced move hides coverage that already works.
+
+### 2. Package manager updates
+
+Wire these runnable names in `package.json`, `Cargo.toml`, `pyproject.toml`, or the repo task runner: `liturgy:bdd`, `liturgy:tdd`, `liturgy:mbt`, `liturgy:pbt`, `liturgy:mutate`, `liturgy:coverage`, `liturgy:crap`, `liturgy:formal`, `liturgy:rc`, `liturgy:guard`.
+
+1. Node: add the ten names under `scripts` in `package.json`. Each script calls the matching `scripts/liturgy-guard-*.sh`.
+2. Python: add the ten names under `[tool.liturgy.scripts]` in `pyproject.toml`, and keep `scripts/liturgy-guard.sh` as the runner CI calls.
+3. Rust: add the ten names under `[package.metadata.liturgy]` in `Cargo.toml`, and add matching Makefile or justfile targets. Cargo has no scripts table.
+4. Add only the dev dependencies the chosen runners need. Node: the repo's test runner plus a mutation and coverage tool already used by the repo, or `@stryker-mutator/core` and `c8` when none exist. Python: `pytest`, `hypothesis`, `mutmut`, and `coverage` when none exist. Rust: `cargo-mutants` and `cargo-llvm-cov` when none exist.
+   Why: Liturgy Guard must be able to run the same ten names on every stack.
+
+Example Node scripts:
+
+```json
+{
+  "scripts": {
+    "liturgy:bdd": "bash scripts/liturgy-guard-bdd.sh",
+    "liturgy:tdd": "bash scripts/liturgy-guard-tdd.sh",
+    "liturgy:mbt": "bash scripts/liturgy-guard-mbt.sh",
+    "liturgy:pbt": "bash scripts/liturgy-guard-pbt.sh",
+    "liturgy:mutate": "bash scripts/liturgy-guard-mutate.sh",
+    "liturgy:coverage": "bash scripts/liturgy-guard-coverage.sh",
+    "liturgy:crap": "bash scripts/liturgy-guard-crap.sh",
+    "liturgy:formal": "bash scripts/liturgy-guard-formal.sh",
+    "liturgy:rc": "bash scripts/liturgy-guard-rc.sh",
+    "liturgy:guard": "bash scripts/liturgy-guard.sh"
+  }
+}
+```
+
+### 3. Executable test and guard script scaffolding
+
+Write real scripts. Each script exits non-zero when its layer is missing or fails.
+
+1. Write `scripts/liturgy-guard.sh` as the dispatcher. It runs, in order: BDD, blind TDD, MBT, PBT, mutation, coverage, CRAP, formal, RC, then the drift check.
+2. Write one layer script per proof:
+   - `scripts/liturgy-guard-bdd.sh` runs `tests/bdd/`
+   - `scripts/liturgy-guard-tdd.sh` runs `tests/tdd/`
+   - `scripts/liturgy-guard-mbt.sh` runs `tests/mbt/`
+   - `scripts/liturgy-guard-pbt.sh` runs `tests/pbt/`
+   - `scripts/liturgy-guard-mutate.sh` runs the repo mutation runner
+   - `scripts/liturgy-guard-coverage.sh` measures coverage
+   - `scripts/liturgy-guard-crap.sh` fails when CRAP is above the repo limit (default 30)
+   - `scripts/liturgy-guard-formal.sh` reads `docs/invariants.md` and runs the repo model checker, or fails when the invariant list is empty
+   - `scripts/liturgy-guard-rc.sh` runs the repo chaos and pen checks for an RC build
+3. Write `scripts/liturgy-guard-drift.sh`. It fails when a declared state transition or invariant in `docs/invariants.md` has no matching test under `tests/mbt/` or `tests/pbt/`.
+4. Install a pre-push check that runs `liturgy:guard` (or `bash scripts/liturgy-guard.sh` when the runner has no script table).
+5. Seed each test directory with one failing-then-passing starter that names the layer. Do not leave an empty directory that a later run would skip.
+   Why: An empty layer is a silent pass. Liturgy Guard must fail loud.
+
+Starter dispatcher:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+for layer in bdd tdd mbt pbt mutate coverage crap formal rc drift; do
+  script="scripts/liturgy-guard-${layer}.sh"
+  if [[ ! -x "$script" ]]; then
+    echo "missing $script" >&2
+    exit 1
+  fi
+  bash "$script"
+done
+```
+
+Starter layer script pattern (replace `bdd` with the layer name):
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+dir="tests/bdd"
+if [[ ! -d "$dir" ]] || [[ -z "$(find "$dir" -type f | head -n 1)" ]]; then
+  echo "missing tests in $dir" >&2
+  exit 1
+fi
+if [[ -f package.json ]]; then
+  npm test -- "$dir"
+elif [[ -f pyproject.toml ]]; then
+  python3 -m pytest "$dir"
+elif [[ -f Cargo.toml ]]; then
+  cargo test --test '*'
+else
+  echo "no test runner for $dir" >&2
+  exit 1
+fi
+```
+
+### 4. CI step wiring
+
+1. Write or update `.github/workflows/liturgy-guard.yml` so Liturgy Guard runs on every pull request.
+2. The job checks out the repo, installs the stack, and runs `liturgy:guard` or `bash scripts/liturgy-guard.sh`.
+3. A failed Liturgy Guard check stops the pull request from merging. Mark the job as required in the repo's branch protection when the operator can do that.
+   Why: A check that can be skipped does not protect the merge.
+
+```yaml
+name: liturgy-guard
+on:
+  pull_request:
+  push:
+    branches: [master]
+jobs:
+  liturgy-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Liturgy Guard
+        run: bash scripts/liturgy-guard.sh
+```
+
+Pin the checkout action the same way the repo already pins actions. If the repo has no pin file, keep the major tag and record that pin as a follow-up.
+
+### 5. Repo improvement suggestions
+
+After the files exist, report concrete findings from the inspection. Name each finding and the file.
+
+1. Dead code: unused modules, unused exports, and tests that never run.
+2. Missing invariants: state or data rules that `docs/invariants.md` does not yet name.
+3. Runtime error seams for `adaptate`: error, offline, timeout, and partial-failure paths that currently throw or hang.
+4. Flaky tests: tests that depend on time, order, network, or a real host name. Use host aliases such as `laptop-1`.
+   Why: `init` is also a first read of the repo. The operator needs the list before Phase 0 starts.
+
+### 6. Single-home and optional skill forests
+
+1. `liturgy-workflow` is the only default skill a project must load, alongside any project-specific skills the repo already owns.
+2. Building a skill forest with `prompts/refresh.prompt.md` is optional. Refresh discovers extra skills. It does not replace this contract.
+   Why: A project can ship with one skill and a working Liturgy Guard.
+
+### Init done when
+
+- [ ] Placement map is written and the four test directories exist.
+- [ ] The ten `liturgy:*` names run from the package manager or task runner.
+- [ ] Guard scripts, the drift check, and the pre-push check exit non-zero on a missing layer.
+- [ ] `.github/workflows/liturgy-guard.yml` runs on every pull request.
+- [ ] Improvement findings are listed with file names.
+- [ ] The skill forest refresh was offered as optional and was not required.
 
 ---
 
@@ -287,6 +459,7 @@ MBT proves the implementation matches the model. Formal verification proves the 
 
 ## Done when
 
+- [ ] Liturgy Guard project `init` ran once, or the existing guardrails were updated.
 - [ ] Phase 0 five lines exist.
 - [ ] BDD and blind TDD ran before implementation.
 - [ ] Screen 1, the transition matrix, empty states, platform notes, and plumbing choices are recorded.

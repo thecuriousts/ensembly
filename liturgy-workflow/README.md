@@ -2,6 +2,10 @@
 
 Liturgy is a router. It chooses which skill a harness loads for an intent. Ensembly stores the route. Liturgy code stays outside the Ensembly crates.
 
+The default core skill is `liturgy-workflow`. Load it first. It runs Liturgy Workflow and initializes **Liturgy Guard** once per project, or when a repo updates its guardrails. Project-specific skills may sit beside it.
+
+Building a skill forest with `prompts/refresh.prompt.md` is optional. Refresh discovers extra skills. A project can ship with `liturgy-workflow` alone.
+
 Load the index first. Then load one skill. Skills sit in forests. Each forest has one entry skill. A route walks entry, precondition, next, and a summit proof. A failed precondition may be retried twice.
 
 An installed copy and a pinned repo copy can both be in the index. Different content hashes mean the copies differ.
@@ -20,7 +24,7 @@ An installed copy and a pinned repo copy can both be in the index. Different con
 | `rules/selection.tsv` | Skill, source, decision, port path, and the reason |
 | `index/skills.tsv` | Skill id, harness, source, path, description, triggers, and content hash |
 | `index/index_hash` | Hash of the route tables and the skill index. The checker compares it in process |
-| `prompts/refresh.prompt.md` | Steps that discover roots, select skills, and port a script |
+| `prompts/refresh.prompt.md` | Optional steps that discover roots, select skills, and port a script |
 | `ported/` | A copied script and its test. The installed skill stays in place |
 | `reference/skills/` | Default skill files. The shipped default is `liturgy-workflow`. Read them. Do not write them during refresh. |
 | `MERGE-PATH.md` | How this router meets the flow stack |
@@ -31,6 +35,8 @@ An installed copy and a pinned repo copy can both be in the index. Different con
 The route record is a JSON object. Its fields are in `rules/schema.json`. An operator stores that object in the Ensembly record envelope `ext` bag, or as a pulse memory row.
 
 ## Refresh
+
+Refresh is optional. The default skill `liturgy-workflow` already initializes Liturgy Guard. Run refresh only when the operator wants a skill forest.
 
 Copy `prompts/refresh.prompt.md` into the repo where you work. Run it in Cursor, Grok, Claude, or Codex. The prompt resolves skill roots from `rules/harness-map.tsv`. Pass each root as a label:
 
@@ -64,9 +70,12 @@ From this folder:
 
 ```bash
 python3 check.py
-python3 check.py refresh --root cursor-user=<user skills> --root cursor-plugin-cache=<plugin cache>
 python3 -m unittest test_check.py
 python3 -m unittest discover -s ported -p 'test_*.py'
 ```
 
-`python3 check.py` checks the tables and the stored index hash. It does not write them. It exits 0 when the tables match the schema and the hash. The refresh command writes `index/skills.tsv`, the rules files, and `index/index_hash`.
+`python3 check.py` checks the tables and the stored index hash. It does not write them. It exits 0 when the tables match the schema and the hash. Optional refresh writes `index/skills.tsv`, the rules files, and `index/index_hash`:
+
+```bash
+python3 check.py refresh --root cursor-user=<user skills> --root cursor-plugin-cache=<plugin cache>
+```

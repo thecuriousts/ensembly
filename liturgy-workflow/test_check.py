@@ -423,6 +423,40 @@ class RootTest(unittest.TestCase):
             findings = check.validate_root(root)
             self.assertTrue(any(item.startswith("bad-hash:") for item in findings))
 
+    def test_default_skill_names_the_project_init_contract(self):
+        skill = (
+            ROOT / "reference" / "skills" / "liturgy-workflow" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for needle in (
+            "Liturgy Guard Project init Contract",
+            "liturgy:bdd",
+            "liturgy:tdd",
+            "liturgy:mbt",
+            "liturgy:pbt",
+            "liturgy:mutate",
+            "liturgy:coverage",
+            "liturgy:crap",
+            "liturgy:formal",
+            "liturgy:rc",
+            "liturgy:guard",
+            "tests/bdd/",
+            "tests/tdd/",
+            "tests/mbt/",
+            "tests/pbt/",
+            "scripts/liturgy-guard",
+            ".github/workflows/liturgy-guard.yml",
+            "docs/invariants.md",
+            "prompts/refresh.prompt.md",
+        ):
+            self.assertIn(needle, skill)
+        self.assertIn("Liturgy Workflow", skill)
+        self.assertIn("Liturgy Guard", skill)
+        self.assertIn("`adaptate`", skill)
+        self.assertIn("optional", readme.lower())
+        self.assertIn("liturgy-workflow", readme)
+        self.assertIn("Liturgy Guard", readme)
+
 
 class LabeledRefreshTest(unittest.TestCase):
     def setUp(self):
