@@ -1,4 +1,4 @@
-# New Product Build Procedure (Liturgy Flow)
+# New Product Build Procedure (Liturgy Workflow)
 
 A reusable, phase-by-phase build procedure for starting any new product and shipping every PR. Combines Peramanathan's core product-building principles (19 Dec 2026) with BDD, blind TDD, mutation testing, coverage, CRAP analysis, and standard engineering safeguards.
 
@@ -15,24 +15,24 @@ A reusable, phase-by-phase build procedure for starting any new product and ship
 
 ---
 
-## Enforcement Architecture: Liturgy Flow, Liturgy Guard & `adaptate`
+## Enforcement Architecture: Liturgy Workflow, Liturgy Guard & `adaptate`
 
 This document is **not** the enforcement layer — it is the thinking order. Real enforcement lives in code, CI, and runtime boundaries below it:
 
-1. **Liturgy Flow (this document):** The product-design lifecycle — governs how we think, specify (BDD + blind TDD), and sequence any new build or feature.
+1. **Liturgy Workflow (this document):** The product-design lifecycle — governs how we think, specify (BDD + blind TDD), and sequence any new build or feature.
 2. **Liturgy Guard (in-repo, CI + pre-push):** Lives inside the repository and runs automatically on pre-push checks and CI on every PR — catching state-transition drift, logical mistakes, and weak tests via model-based tests, BDD/TDD suites, mutation testing, coverage, and CRAP analysis.
 3. **`adaptate` (runtime layer):** Handles runtime errors gracefully via railway programming, choke-point detection, streaming support, and native module support, tuned for high-throughput agent streams.
 
-**Rule of thumb:** Liturgy Flow sets the sequence; Liturgy Guard and `adaptate` provide the real automated teeth below it. Never rely on stacking prose rules where a Liturgy Guard check, mutation test, model-based test, or `adaptate` boundary belongs.
+**Rule of thumb:** Liturgy Workflow sets the sequence; Liturgy Guard and `adaptate` provide the real automated teeth below it. Never rely on stacking prose rules where a Liturgy Guard check, mutation test, model-based test, or `adaptate` boundary belongs.
 
 ---
 
 
-- **Single-home wiring (Flow → Validation Entry Artifact → Guard):** Agents load **Liturgy Flow** (`/workspace/ops/rules/NEW-PRODUCT-BUILD-PROCEDURE.md`). At the **Validation Phase** (between Building and Releasing), Flow points to its thin declarative entry artifact (`/workspace/ops/rules/liturgy-flow-validation.md`) for layer names, symbols, and diagram. **Liturgy Guard** executes the CI checks Flow prescribes, and `adaptate` enforces runtime resilience. Layered Verification is owned by Flow — not a separate standalone skill or plugin.
+- **Single-home wiring (Flow → Validation Entry Artifact → Guard):** Agents load **Liturgy Workflow** (`/workspace/ops/rules/NEW-PRODUCT-BUILD-PROCEDURE.md`). At the **Validation Phase** (between Building and Releasing), Flow points to its thin declarative entry artifact (`/workspace/ops/rules/liturgy-workflow-validation.md`) for layer names, symbols, and diagram. **Liturgy Guard** executes the CI checks Flow prescribes, and `adaptate` enforces runtime resilience. Layered Verification is owned by Flow — not a separate standalone skill or plugin.
 
 ## Default Build & PR Verification Loop: BDD → Blind TDD → Mutation, Coverage & CRAP
 
-Every feature, bug fix, and PR follows this default loop across **Liturgy Flow** (specification order) and **Liturgy Guard** (automated CI + pre-push enforcement):
+Every feature, bug fix, and PR follows this default loop across **Liturgy Workflow** (specification order) and **Liturgy Guard** (automated CI + pre-push enforcement):
 
 1. **BDD (Before the feature — real user & agent use cases):**
    - Write real use cases as `Given / When / Then` specs *before* designing or coding the feature, translated directly into automated acceptance tests.
@@ -159,7 +159,7 @@ Before putting the thin slice in front of real users or external agents, close t
 
 ## Validation Phase — Layered Verification *(Between Building and Releasing)*
 
-> **Single Home:** Owned by **Liturgy Flow** (not a separate standalone skill or plugin). Agents load Flow; Flow points to the entry artifact below (`/workspace/ops/rules/liturgy-flow-validation.md`) for layer names, symbols, and diagram; **Liturgy Guard** executes the CI checks Flow prescribes.
+> **Single Home:** Owned by **Liturgy Workflow** (not a separate standalone skill or plugin). Agents load Flow; Flow points to the entry artifact below (`/workspace/ops/rules/liturgy-workflow-validation.md`) for layer names, symbols, and diagram; **Liturgy Guard** executes the CI checks Flow prescribes.
 
 ### Entry Artifact (Declarative Spec & Compact Diagram)
 
@@ -170,7 +170,7 @@ flowchart LR
   RC -.->|break f| I & G & B
 ```
 
-- **Architecture:** `Liturgy Flow` (spec order) · `Liturgy Guard` (CI) · `adaptate` (runtime). **Domain:** `C, M, S(M), I, R, RC, P`.
+- **Architecture:** `Liturgy Workflow` (spec order) · `Liturgy Guard` (CI) · `adaptate` (runtime). **Domain:** `C, M, S(M), I, R, RC, P`.
 - **Check:** `Check(b) ⇔ (b ∈ R) ∨ Yes(Peramanathan, {t_fail, δ_plan})` — novel bug class escalates before fix.
 - **Layers:** `1. BDD: Spec(u) ≺ C` · `2. TDD: T_blind(e) ≺ C` · `3. MBT: ∀π ∈ Paths(M): C(π) ≡ M(π)` · `4. PBT: ∀x ~ D_rand: I(C(x))` · `5. Mutation: ∀δ ∈ Δ(C): T(C) = pass ⇒ T(C ⊕ δ) = fail (+ coverage, CRAP)` · `6. Formal: ∀s ∈ S(M): I(s)` (`Weight_review(I) = Weight_review(M)`) · `7. RC: Ψ(RC) = Chaos(RC) ∧ PenTest(RC) ⇒ RC → P` (`f ↦ I', Spec', R'`).
 - **Stately = ∅:** `Export(M_src → chart) ∧ Diff(chart, chart_HEAD) ∧ Inventory_src(M_src)` (source AST, not XState runtime).
@@ -179,7 +179,7 @@ flowchart LR
 ### Detailed Reference
 
 
-Every build and PR runs through seven stacked proof layers across **Liturgy Flow** (specification and reviewable artifacts), **Liturgy Guard** (automated pre-push and CI enforcement), and **Release Candidate Verification** across alpha, beta, and release-candidate builds before anything promotes to production. Each layer catches a class of failure the others cannot.
+Every build and PR runs through seven stacked proof layers across **Liturgy Workflow** (specification and reviewable artifacts), **Liturgy Guard** (automated pre-push and CI enforcement), and **Release Candidate Verification** across alpha, beta, and release-candidate builds before anything promotes to production. Each layer catches a class of failure the others cannot.
 
 ```mermaid
 flowchart TB

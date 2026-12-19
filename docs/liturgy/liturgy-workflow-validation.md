@@ -1,11 +1,11 @@
-# Liturgy Flow — Validation Phase (Entry Artifact)
+# Liturgy Workflow — Validation Phase (Entry Artifact)
 ```mermaid
 flowchart LR
   G[Check R] --> B[BDD] --> T[TDD] --> M[MBT] --> P[PBT] --> U[Mutation] --> F[Formal] --> A[adaptate] --> RC[RC Chaos/Pen] --> Prod[Prod]
   I[Invariants I, Model M] -.-> F & M
   RC -.->|break f| I & G & B
 ```
-**Ownership:** Owned by `Liturgy Flow` (Validation Phase between Building and Releasing; not a standalone skill or plugin). Executed in CI by `Liturgy Guard` · Runtime: `adaptate`.
+**Ownership:** Owned by `Liturgy Workflow` (Validation Phase between Building and Releasing; not a standalone skill or plugin). Executed in CI by `Liturgy Guard` · Runtime: `adaptate`.
 **Domain:** code `C`, model `M`, reachable states `S(M)`, invariants `I`, standing rules `R`, candidate `RC`, production `P`.
 **Check:** `Check(b) ⇔ (b ∈ R) ∨ Yes(Peramanathan, {t_fail, δ_plan})` — novel bug class escalates before fix.
 1. **BDD:** `Spec(u) ≺ C` — observable `Given/When/Then` predicate before code.

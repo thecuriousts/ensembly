@@ -1,8 +1,8 @@
-# workflow-liturgy: design (provisional name; design only, no code)
+# Liturgy Workflow: design (provisional name; design only, no code)
 
 Status: for review. Nothing is built or pushed. Builds on `DESIGN.md` (liturgy, step 1). Where it differs, the doc says why.
 
-> **Canonical Naming & Validation Phase Ownership (19 Dec 2026):** `workflow-liturgy` is **Liturgy Flow** (working procedure and thinking order); codebase `liturgy` is **Liturgy Guard** (executable CI enforcement), paired with `adaptate` at runtime. Flow's `verify` state (`V["verify"]`) enters the **Layered Verification Validation Phase** directly inside Flow (`/workspace/ops/rules/liturgy-flow-validation.md`, full procedure `/workspace/ops/rules/NEW-PRODUCT-BUILD-PROCEDURE.md`) — never a separate standalone skill or plugin. Agents load Flow, Flow points to the thin declarative validation entry artifact for layer names and diagram, and Liturgy Guard executes the prescribed CI checks.
+> **Canonical Naming & Validation Phase Ownership (19 Dec 2026):** Liturgy Workflow is **Liturgy Workflow** (working procedure and thinking order); codebase `liturgy` is **Liturgy Guard** (executable CI enforcement), paired with `adaptate` at runtime. Flow's `verify` state (`V["verify"]`) enters the **Layered Verification Validation Phase** directly inside Flow (`/workspace/ops/rules/liturgy-workflow-validation.md`, full procedure `/workspace/ops/rules/NEW-PRODUCT-BUILD-PROCEDURE.md`) — never a separate standalone skill or plugin. Agents load Flow, Flow points to the thin declarative validation entry artifact for layer names and diagram, and Liturgy Guard executes the prescribed CI checks.
 
 ## 1. What it is, in plain words
 
@@ -14,7 +14,7 @@ Think of a forest and a mountain.
 - Each step shows the next best place to go.
 - The top of the mountain is the finished work for that prompt.
 
-workflow-liturgy is the map of that forest, made once, ahead of time. The agent never has to explore it.
+Liturgy Workflow is the map of that forest, made once, ahead of time. The agent never has to explore it.
 
 The exact mapping:
 
@@ -43,7 +43,7 @@ The progressive path is a walk on that machine.
 
 At most one skill is loaded at a time, including on error. This is A6 in DESIGN.md.
 
-Why it differs from `intelli-route` (prior art, a hand-written route card): intelli-route picks up to four skills at once from a manifest written by hand for about a dozen skills. workflow-liturgy loads one at a time, and generates the table from the skills themselves. The two can meet: intelli-route's `when` lines become optional hand-written overrides (section 5).
+Why it differs from `intelli-route` (prior art, a hand-written route card): intelli-route picks up to four skills at once from a manifest written by hand for about a dozen skills. Liturgy Workflow loads one at a time, and generates the table from the skills themselves. The two can meet: intelli-route's `when` lines become optional hand-written overrides (section 5).
 
 ```mermaid
 flowchart LR
@@ -119,9 +119,9 @@ Two files, byte-stable (UTF-8, LF, sorted keys and rows, same input gives the sa
 
 llms.txt is a flat list of what exists: titles, links, short notes. It is good for "what is here".
 
-workflow-liturgy adds what a flat list cannot say:
+Liturgy Workflow adds what a flat list cannot say:
 
-| | llms.txt | workflow-liturgy |
+| | llms.txt | Liturgy Workflow |
 |---|---|---|
 | What exists | yes | yes (the index) |
 | Entry for a prompt | no | yes, per forest, ranked |
@@ -155,12 +155,12 @@ Test fixture: about 14 skills covering merge, symlink, stub, cycle, tie, loner, 
 
 Today liturgy is about 1,576 lines of std-only Rust (index reader in `lib.rs`, flow checker in `flow.rs`, a JSON reader, a small CLI). Its alias list is a fixed enum (`pstack`, `ub-mode`), its flow checker expects a stage region and a mode region, and the walker reads `on` targets only: guards and `always` are skipped. Digests are read from `external.tsv`, not computed.
 
-| Step | What it does for liturgy | What it gives workflow-liturgy |
+| Step | What it does for liturgy | What it gives Liturgy Workflow |
 |---|---|---|
 | (a) config file for regions, states, views | a project names its own regions, states and views | the same file names **forests and phases** (the phase rank, the summit rule, retry limits). So a harness can say "my phases are frame, plan, build, verify" without code |
 | (b) sources from data | `sources.tsv` rows replace the alias enum | **discovery** (section 3): every repo, harness dir and vendored set is a row. Adding pstack or a new library is a data change |
 | (c) guards and `always` | the flow checker reads them, so more machines check properly | **the walk** (section 2): guards choose branches, `always` is the redirect hop, back edges are review loops. It also needs the same rule liturgy needs: every guard branch has a fallback, so no dead end |
-| (d) own repo, plain CLI | any exported machine, not just the Visualizer's | `workflow-liturgy` is a second subcommand on the same CLI. It takes a sources list and a harness list, and prints routes |
+| (d) own repo, plain CLI | any exported machine, not just the Visualizer's | Liturgy Workflow is a second subcommand on the same CLI. It takes a sources list and a harness list, and prints routes |
 
 **Added in this doc, with the step it builds on:**
 
@@ -189,6 +189,6 @@ Two small std-only costs: sha256 (about 80 lines; liturgy has none today) and a 
 1. **Own repo now or later?** Step (d) says own repo. Start inside the Visualizer repo for two PRs, or open the new repo first?
 2. **Who writes guards?** Inference cannot find most guards. Accept a small hand-written `overrides.tsv` as the norm?
 3. **Installed vs pinned.** If a harness dir differs from the pinned repo copy, which wins for routing: installed (what runs) or pinned (what was reviewed)? The design says installed wins and a stale digest is a finding.
-4. **intelli-route.** Keep it as the hand-written fast path and let workflow-liturgy replace it only when its goldens match? Or retire it?
+4. **intelli-route.** Keep it as the hand-written fast path and let Liturgy Workflow replace it only when its goldens match? Or retire it?
 5. **Summit evidence.** What counts as proof at the summit: a named output file, a verify command exit code, or a person's yes? Likely a mix by forest.
 6. **Retry limit.** Start at 2 per back edge. Right number?

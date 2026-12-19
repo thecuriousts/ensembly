@@ -1,4 +1,4 @@
-# Workflow liturgy
+# Liturgy Workflow
 
 Liturgy is a router. It chooses which skill a harness loads for an intent. Ensembly stores the route. Liturgy code stays outside the Ensembly crates.
 
