@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(feature = "opportunity-finder")]
 use serde_json::json;
 use std::path::Path;
 
@@ -34,6 +35,7 @@ const AUDIT_V1: &str = concat!(
     "/../ensembly-opportunity-finder/fixtures/audit-v1.jsonl"
 );
 
+#[cfg(feature = "opportunity-finder")]
 fn text(rel: &str) -> String {
     let path = if rel.contains(std::path::MAIN_SEPARATOR) || rel.starts_with('/') {
         Path::new(rel).to_path_buf()
@@ -43,6 +45,7 @@ fn text(rel: &str) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn first(rel: &str) -> String {
     text(rel)
         .lines()
@@ -51,12 +54,14 @@ fn first(rel: &str) -> String {
         .into()
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn set(rel: &str, key: &str, val: serde_json::Value) -> String {
     let mut obj: serde_json::Value = serde_json::from_str(&first(rel)).unwrap();
     obj[key] = val;
     obj.to_string()
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn trip<T>(rel: &str)
 where
     T: serde::Serialize
@@ -191,6 +196,7 @@ fn encode_line_writes_current_schema_version() {
     assert!(encode_line(SCHEMA_VERSION, &row).is_err());
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn legacy(status: &str, time: Option<&str>) -> String {
     let t = time.map_or(String::new(), |t| format!(r#","submit_time":{t}"#));
     format!(
@@ -378,6 +384,7 @@ fn line_schema<T: schemars::JsonSchema>(title: &str) -> schemars::schema::RootSc
     root
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn match_schema_at(path: &str, schema: schemars::schema::RootSchema) {
     let generated = serde_json::to_string_pretty(&schema).unwrap() + "\n";
     let path = Path::new(path);
@@ -410,6 +417,7 @@ fn version_two_fails_line_schema() {
     }
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn schema_value(schema: schemars::schema::RootSchema) -> serde_json::Value {
     serde_json::to_value(schema).unwrap()
 }
@@ -431,6 +439,7 @@ fn line_fields_match_body_types() {
     );
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn property_names(schema: &serde_json::Value) -> std::collections::BTreeSet<String> {
     schema["properties"]
         .as_object()
@@ -440,6 +449,7 @@ fn property_names(schema: &serde_json::Value) -> std::collections::BTreeSet<Stri
         .collect()
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn same_fields(body: serde_json::Value, line: serde_json::Value) {
     let body = property_names(&body);
     let mut line = property_names(&line);
@@ -471,6 +481,7 @@ fn v1_fixtures_match_checked_in_schema() {
     check_lines::<PackRef>(PACK_V1, pack_schema);
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn check_lines<T>(lines: &str, schema_rel: &str)
 where
     T: serde::de::DeserializeOwned + Checked + crate::wire::WireDecode,
@@ -483,6 +494,7 @@ where
     }
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn validate(
     doc: &serde_json::Value,
     schema: &serde_json::Value,
@@ -503,6 +515,7 @@ fn validate(
     check_array(doc, schema, instance)
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn check_const(schema: &serde_json::Value, instance: &serde_json::Value) -> Result<(), String> {
     let Some(expected) = schema.get("const") else {
         return Ok(());
@@ -514,6 +527,7 @@ fn check_const(schema: &serde_json::Value, instance: &serde_json::Value) -> Resu
     }
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn check_type(schema: &serde_json::Value, instance: &serde_json::Value) -> Result<(), String> {
     let Some(ty) = schema.get("type") else {
         return Ok(());
@@ -532,6 +546,7 @@ fn check_type(schema: &serde_json::Value, instance: &serde_json::Value) -> Resul
     }
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn type_matches(ty: &str, instance: &serde_json::Value) -> bool {
     match ty {
         "object" => instance.is_object(),
@@ -545,6 +560,7 @@ fn type_matches(ty: &str, instance: &serde_json::Value) -> bool {
     }
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn check_enum(schema: &serde_json::Value, instance: &serde_json::Value) -> Result<(), String> {
     let Some(enu) = schema.get("enum").and_then(|v| v.as_array()) else {
         return Ok(());
@@ -556,6 +572,7 @@ fn check_enum(schema: &serde_json::Value, instance: &serde_json::Value) -> Resul
     }
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn check_object(
     doc: &serde_json::Value,
     schema: &serde_json::Value,
@@ -570,6 +587,7 @@ fn check_object(
     walk_props(doc, props, obj)
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn reject_unknown(
     schema: &serde_json::Value,
     props: Option<&serde_json::Map<String, serde_json::Value>>,
@@ -589,6 +607,7 @@ fn reject_unknown(
     Ok(())
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn require_keys(
     schema: &serde_json::Value,
     obj: &serde_json::Map<String, serde_json::Value>,
@@ -605,6 +624,7 @@ fn require_keys(
     Ok(())
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn walk_props(
     doc: &serde_json::Value,
     props: Option<&serde_json::Map<String, serde_json::Value>>,
@@ -621,6 +641,7 @@ fn walk_props(
     Ok(())
 }
 
+#[cfg(feature = "opportunity-finder")]
 fn check_array(
     doc: &serde_json::Value,
     schema: &serde_json::Value,

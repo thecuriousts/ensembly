@@ -466,7 +466,7 @@ fn search_over_http_keeps_utf8_snippets() {
 fn on_demand_reader_decrypts_one_entry() {
     let held = shared();
     let _turn = scrypt_turn();
-    let before = net_lines();
+    let before = process_socket_count();
     let mut reader = TerminalReader::open(&held.snap, UNLOCK).expect("tui");
     reader.preview("pages/hello.md").expect("preview");
     assert!(reader.body_chunks() >= 2, "chunks {}", reader.body_chunks());
@@ -478,15 +478,24 @@ fn on_demand_reader_decrypts_one_entry() {
     reader.preview("x-archive.js").expect("js");
     reader.lock();
     assert!(reader.view_empty());
-    assert_eq!(net_lines(), before);
+    assert_eq!(process_socket_count(), before);
 }
 
-fn net_lines() -> usize {
+/// Count sockets owned by this process. `/proc/self/net` is namespace-wide, so
+/// another test binary in `cargo test --workspace` can change that table.
+fn process_socket_count() -> usize {
     let mut count = 0usize;
-    for name in ["tcp", "tcp6", "udp", "udp6"] {
-        let path = format!("/proc/self/net/{name}");
-        let text = fs::read_to_string(path).unwrap_or_default();
-        count = count.saturating_add(text.lines().count());
+    let entries = fs::read_dir("/proc/self/fd").expect("/proc/self/fd");
+    for entry in entries {
+        let entry = entry.expect("fd entry");
+        if let Ok(target) = fs::read_link(entry.path()) {
+            if target
+                .to_str()
+                .is_some_and(|name| name.starts_with("socket:"))
+            {
+                count = count.saturating_add(1);
+            }
+        }
     }
     count
 }

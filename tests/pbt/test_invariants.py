@@ -2,6 +2,7 @@
 
 Layer: PBT.
 INV-004 INV-005 INV-008 INV-009 INV-010 INV-014 INV-015
+INV-017 INV-020
 ST-010 ST-011 ST-012
 """
 
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import random
 import string
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -16,6 +18,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 LITURGY = REPO / "liturgy-workflow"
 RECORD_RS = REPO / "crates" / "ensembly-schema" / "src" / "record.rs"
+AGENT_RS = REPO / "crates" / "ensembly-kernel" / "src" / "agent.rs"
 sys.path.insert(0, str(LITURGY))
 
 import check  # noqa: E402
@@ -132,6 +135,51 @@ class RecordProperties(unittest.TestCase):
         src = RECORD_RS.read_text(encoding="utf-8")
         self.assertIn("(Status::Submitted { .. }, Expire)", src)
         self.assertIn("Ok(Status::Expired { at: t })", src)
+
+
+class AgentClaimProperties(unittest.TestCase):
+    def test_inv_017_off_path_claim_always_refused(self):
+        src = AGENT_RS.read_text(encoding="utf-8")
+        self.assertIn("not on critical path", src)
+        result = subprocess.run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "ensembly-kernel",
+                "--lib",
+                "claim_rejects_off_critical_path",
+            ],
+            cwd=REPO,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("claim_rejects_off_critical_path", result.stdout)
+
+    def test_inv_020_foreign_complete_always_refused(self):
+        src = AGENT_RS.read_text(encoding="utf-8")
+        self.assertIn("AgentError::NotOwned", src)
+        self.assertIn("claimed_by.as_deref() != Some(self.id.as_str())", src)
+        result = subprocess.run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "ensembly-kernel",
+                "--lib",
+                "claim_and_complete_hootl_only",
+            ],
+            cwd=REPO,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("claim_and_complete_hootl_only", result.stdout)
 
 
 if __name__ == "__main__":

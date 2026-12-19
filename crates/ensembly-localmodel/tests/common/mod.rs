@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -48,6 +49,19 @@ impl Reply {
 
 type Handler = dyn Fn(&Seen) -> Reply + Send + Sync;
 
+/// Holds a loopback TCP port that is bound and not listening.
+/// Connects are refused, and no other test can reuse the port while this lives.
+pub(crate) struct ClosedPort {
+    _socket: OwnedFd,
+    port: u16,
+}
+
+impl ClosedPort {
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+}
+
 pub(crate) struct FakeServer {
     addr: SocketAddr,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -85,10 +99,53 @@ impl FakeServer {
         self.seen.lock().expect("seen lock").clone()
     }
 
-    /// A port that nothing listens on.
-    pub(crate) fn closed_port() -> u16 {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
-        listener.local_addr().expect("local addr").port()
+    /// Bind an ephemeral loopback port and keep it reserved without listening.
+    pub(crate) fn closed_port() -> ClosedPort {
+        // SAFETY: `socket` returns a fresh fd owned by this function until `OwnedFd` takes it.
+        let raw = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+        assert!(raw >= 0, "socket loopback");
+        // SAFETY: `raw` is a valid owned socket fd from the call above.
+        let socket = unsafe { OwnedFd::from_raw_fd(raw) };
+        let mut addr = libc::sockaddr_in {
+            sin_family: libc::sa_family_t::try_from(libc::AF_INET)
+                .expect("AF_INET fits sa_family_t"),
+            sin_port: 0,
+            sin_addr: libc::in_addr {
+                s_addr: u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets()),
+            },
+            sin_zero: [0; 8],
+        };
+        let addr_len =
+            libc::socklen_t::try_from(std::mem::size_of_val(&addr)).expect("sockaddr_in size");
+        // SAFETY: `addr` is a live sockaddr_in for the duration of bind.
+        let bind_rc = unsafe {
+            libc::bind(
+                socket.as_raw_fd(),
+                std::ptr::from_mut(&mut addr).cast::<libc::sockaddr>(),
+                addr_len,
+            )
+        };
+        assert_eq!(bind_rc, 0, "bind ephemeral loopback");
+        let mut got = libc::sockaddr_in {
+            sin_family: 0,
+            sin_port: 0,
+            sin_addr: libc::in_addr { s_addr: 0 },
+            sin_zero: [0; 8],
+        };
+        let mut got_len = addr_len;
+        // SAFETY: `got` is a live sockaddr_in and `got_len` matches its size.
+        let name_rc = unsafe {
+            libc::getsockname(
+                socket.as_raw_fd(),
+                std::ptr::from_mut(&mut got).cast::<libc::sockaddr>(),
+                std::ptr::from_mut(&mut got_len),
+            )
+        };
+        assert_eq!(name_rc, 0, "getsockname");
+        ClosedPort {
+            _socket: socket,
+            port: u16::from_be(got.sin_port),
+        }
     }
 }
 

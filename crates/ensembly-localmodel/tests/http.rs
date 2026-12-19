@@ -63,7 +63,8 @@ fn bad_status_bad_body_closed_port_and_https_are_errors_not_panics() {
     };
     assert!(matches!(post(&bad.endpoint()), Err(HttpError::Status(503))));
     assert!(matches!(post(&junk.endpoint()), Err(HttpError::Malformed)));
-    let closed = format!("http://127.0.0.1:{}/v1", FakeServer::closed_port());
+    let closed_hold = FakeServer::closed_port();
+    let closed = format!("http://127.0.0.1:{}/v1", closed_hold.port());
     assert!(matches!(post(&closed), Err(HttpError::Connect)));
     assert!(matches!(
         post("https://127.0.0.1:18081/v1"),

@@ -1,22 +1,31 @@
 //! Scaling checks for append commit and version-scoped feed (run with `--release`).
 //!
-//! Set `RECORD_SCALE_BENCH=1` to print 1k / 10k / 100k timings in the test log and
-//! enforce the commit ratio gate (`commit_ms` at 100k ≤ `COMMIT_RATIO_MAX` × at 1k).
+//! Set `RECORD_SCALE_BENCH=1` to seed 1k / 10k / 100k logs. The property check is
+//! structural: each commit appends without rewriting the prefix, and the bytes
+//! the process reads stay far below the log length. Wall-clock ratios flake on
+//! shared runners (CI once reported 4.14 from 1.67ms vs 6.92ms) while a scan of
+//! the log would read about the full file and grow with event count.
 
 use ensembly_schema::{
-    commit_json, feed_json, snapshot_json, AggregateId, CommitFault, EventEnvelope, EventId,
-    IdempotencyKey, JsonPayload, Rfc3339Time, Source, UnitOfWork, Version, SCHEMA_VERSION_LEGACY,
+    commit_json, feed_json, grew_without_rewrite, snapshot_json, AggregateId, CommitFault,
+    EventEnvelope, EventId, IdempotencyKey, JsonPayload, Rfc3339Time, Source, UnitOfWork, Version,
+    SCHEMA_VERSION_LEGACY,
 };
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
-/// Upper bound on `commit_ms(100k) / commit_ms(1k)`.
-///
-/// A flat append lands near 1 (CI has reported about 0.99). A bound of 3 leaves
-/// room for runner noise and still fails if commit starts scanning the log
-/// (that path was ~10× from 1k to 10k, and ~100× out to 100k).
-const COMMIT_RATIO_MAX: f64 = 3.0;
+/// Upper bound on bytes read during one append commit.
+/// Honest commits read a tail window (64 KiB) a small constant number of times.
+/// A full-log scan at 100k events reads tens of megabytes.
+const COMMIT_RCHAR_MAX: u64 = 512 * 1024;
+
+fn ensure_harness_identity() {
+    if std::env::var_os("ENSEMBLY_WRITER").is_none() {
+        std::env::set_var("ENSEMBLY_WRITER", "laptop-1");
+    }
+    if std::env::var_os("ENSEMBLY_NODE").is_none() {
+        std::env::set_var("ENSEMBLY_NODE", "laptop-1");
+    }
+}
 
 fn temp_log() -> (PathBuf, PathBuf) {
     let nanos = std::time::SystemTime::now()
@@ -65,14 +74,58 @@ fn seed_log(log: &Path, count: usize) {
     }
 }
 
+fn proc_rchar() -> u64 {
+    let text = std::fs::read_to_string("/proc/self/io").expect("linux /proc/self/io");
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("rchar:") {
+            return rest.trim().parse().expect("rchar integer");
+        }
+    }
+    panic!("rchar missing from /proc/self/io");
+}
+
+fn commit_one(log: &Path, n: u64) -> (Vec<u8>, Vec<u8>, u64) {
+    let before = std::fs::read(log).unwrap();
+    let unit = UnitOfWork {
+        events: vec![synth_event(n)],
+    };
+    let json = serde_json::to_string(&unit.events).unwrap();
+    let rchar_before = proc_rchar();
+    commit_json(log, &json, &CommitFault::default()).unwrap();
+    let rchar_after = proc_rchar();
+    let after = std::fs::read(log).unwrap();
+    (before, after, rchar_after.saturating_sub(rchar_before))
+}
+
+fn assert_append_commit(log: &Path, n: u64) -> u64 {
+    let (before, after, rchar) = commit_one(log, n);
+    assert!(
+        grew_without_rewrite(&before, &after),
+        "commit must append without rewriting the prefix"
+    );
+    let log_len = u64::try_from(before.len()).expect("log length fits u64");
+    assert!(
+        rchar <= COMMIT_RCHAR_MAX,
+        "append commit read {rchar} bytes on a {log_len}-byte log (max {COMMIT_RCHAR_MAX}); a full scan would grow with n"
+    );
+    if log_len >= 1024 * 1024 {
+        assert!(
+            rchar < log_len / 4,
+            "append commit read {rchar} bytes on a {log_len}-byte log; work must stay far below log length"
+        );
+    }
+    rchar
+}
+
 #[test]
 fn record_log_scaling_commit_and_feed() {
+    ensure_harness_identity();
     if std::env::var_os("RECORD_SCALE_BENCH").is_none() {
-        // Smoke size only in default CI.
         let (_dir, log) = temp_log();
         seed_log(&log, 50);
+        assert_append_commit(&log, 51);
         let snap = snapshot_json(&log, None).unwrap();
-        assert_eq!(snap.facts.len(), 50);
+        assert_eq!(snap.facts.len(), 51);
         let feed = feed_json(&log, snap.at.0.saturating_sub(10)).unwrap();
         assert_eq!(feed.events.len(), 10);
         return;
@@ -88,45 +141,21 @@ fn record_log_scaling_commit_and_feed() {
         .unwrap_or_else(|| "unknown".into());
     eprintln!("record scale bench (release build recommended); cpu={host}");
 
-    let mut commit_ms_by_count: BTreeMap<usize, f64> = BTreeMap::new();
-
     for count in [1_000usize, 10_000, 100_000] {
         let (_dir, log) = temp_log();
         seed_log(&log, count.saturating_sub(1));
-        let unit = UnitOfWork {
-            events: vec![synth_event(count as u64)],
-        };
-        let json = serde_json::to_string(&unit.events).unwrap();
-        let t0 = Instant::now();
-        commit_json(&log, &json, &CommitFault::default()).unwrap();
-        let commit_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        commit_ms_by_count.insert(count, commit_ms);
+        let n = u64::try_from(count).expect("count fits u64");
+        let rchar = assert_append_commit(&log, n);
+        let log_bytes = std::fs::metadata(&log).unwrap().len();
 
-        let t1 = Instant::now();
-        let _ = snapshot_json(&log, None).unwrap();
-        let snap_ms = t1.elapsed().as_secs_f64() * 1000.0;
-
-        let since = (count as u64).saturating_sub(10);
-        let t2 = Instant::now();
+        let snap = snapshot_json(&log, None).unwrap();
+        let since = n.saturating_sub(10);
         let feed = feed_json(&log, since).unwrap();
-        let feed_ms = t2.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(feed.events.len(), 10);
+        assert_eq!(snap.facts.len(), count);
 
-        eprintln!(
-            "events={count} commit_ms={commit_ms:.2} snapshot_ms={snap_ms:.2} feed_last_10_ms={feed_ms:.2}"
-        );
+        eprintln!("events={count} commit_rchar={rchar} log_bytes={log_bytes}");
     }
-
-    let at_1k = commit_ms_by_count[&1_000];
-    let at_100k = commit_ms_by_count[&100_000];
-    let ratio = at_100k / at_1k;
-    eprintln!(
-        "commit_ratio_100k_over_1k={ratio:.2} (max {COMMIT_RATIO_MAX}) commit_ms_1k={at_1k:.2} commit_ms_100k={at_100k:.2}"
-    );
-    assert!(
-        ratio <= COMMIT_RATIO_MAX,
-        "append commit looks O(n): ratio {ratio:.2} > {COMMIT_RATIO_MAX} (1k={at_1k:.2}ms 100k={at_100k:.2}ms)"
-    );
 }
 
 #[test]
