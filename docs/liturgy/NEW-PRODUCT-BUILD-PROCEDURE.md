@@ -1,5 +1,9 @@
 # New Product Build Procedure (Liturgy Workflow)
 
+> **Generic SDLC core.** Lifecycle `P0 → P6 → V → P7` applies to CLIs, libraries, engines, APIs, services, protocols, and UIs. `P0` names the problem, actors (human ∪ agent), primary action, 1–3 metrics, and kill criteria. `P1` builds Surface_1 only (command, API, op, or screen) with bounded scope, a worked example, and BDD before code. `P2` adds Surface_{n+1} only when Surface_n demands it, with state machine `M` and a transition matrix. `P3` gives every zero or uninitialized state an actionable next step and a worked example. `P4` treats each target as native per OS, runtime, or form-factor and ships the primary target first. `P5` keeps flow separate from plumbing, keeps file count minimal, extracts an adapter only at the third caller, and leaves zero dead code. `P6` covers `adaptate` for error, offline, timeout, and partial failure, plus security/privacy, observability, versioning, and rollback. `V` is the Validation Phase between Building and Releasing. `P7` runs E2E for human and agent, checks `P0` metrics, and subtracts unused work.
+>
+> **Web/UI Reference Profile.** Screen 1 single-viewport, `desktop ⊥ tablet ⊥ mobile`, empty-view CTA, and a11y rules below are the Web/UI Reference Profile of that core.
+
 A reusable, phase-by-phase build procedure for starting any new product and shipping every PR. Combines Peramanathan's core product-building principles (19 Dec 2026) with BDD, blind TDD, mutation testing, coverage, CRAP analysis, and standard engineering safeguards.
 
 ---
