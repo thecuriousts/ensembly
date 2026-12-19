@@ -23,6 +23,12 @@ Each ID must appear in `tests/mbt/` or `tests/pbt/`.
 | INV-013 | The schema crate keeps `legal_transition_edges_match_statechart` with 18 legal edges. | `crates/ensembly-schema/src/record.rs` |
 | INV-014 | A route record with retries above 2 is refused. | `liturgy-workflow/check.py` |
 | INV-015 | Submit, Confirm, Silence, and Expire refuse a missing time or evidence payload. | `crates/ensembly-schema/src/record.rs` |
+| INV-016 | Claim of an open digital HOOTL task on the critical path sets status Claimed and records the agent id. | `crates/ensembly-kernel/src/agent.rs` |
+| INV-017 | Direct claim refuses a task that is not on the critical path. | `crates/ensembly-kernel/src/agent.rs` |
+| INV-018 | Claim refuses a task that is not open digital HOOTL work. | `crates/ensembly-kernel/src/agent.rs` |
+| INV-019 | Complete by the claiming agent sets status Done. | `crates/ensembly-kernel/src/agent.rs` |
+| INV-020 | Complete refuses a task claimed by a different agent. | `crates/ensembly-kernel/src/agent.rs` |
+| INV-021 | `claim_next` returns NoWork when no open digital HOOTL task is on the critical path. | `crates/ensembly-kernel/src/agent.rs` |
 
 ## State-transition table
 
@@ -40,3 +46,5 @@ Each ID must appear in `tests/mbt/` or `tests/pbt/`.
 | ST-010 | Confirmed | Advance | NextStage n=1 | `record::transition` |
 | ST-011 | Submitted | Silence | Silent | `record::transition` |
 | ST-012 | Submitted | Expire | Expired | `record::transition` |
+| ST-013 | Open | claim | Claimed | `AgentWorker::claim` |
+| ST-014 | Claimed | complete | Done | `AgentWorker::complete` |

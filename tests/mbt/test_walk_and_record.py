@@ -2,7 +2,9 @@
 
 Layer: MBT.
 INV-001 INV-002 INV-003 INV-006 INV-007 INV-011 INV-012 INV-013
+INV-016 INV-018 INV-019 INV-021
 ST-001 ST-002 ST-003 ST-004 ST-005 ST-006 ST-007 ST-008 ST-009
+ST-013 ST-014
 """
 
 from __future__ import annotations
@@ -170,6 +172,63 @@ class RecordStatechartModel(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 passed", result.stdout)
         self.assertIn("legal_transition_edges_match_statechart", result.stdout)
+
+
+def run_kernel_lib_test(name: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "ensembly-kernel",
+            "--lib",
+            name,
+        ],
+        cwd=REPO,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+class AgentClaimCompleteModel(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.src = (REPO / "crates" / "ensembly-kernel" / "src" / "agent.rs").read_text(
+            encoding="utf-8"
+        )
+
+    def test_inv_016_claim_sets_claimed_and_agent_id(self):
+        self.assertIn("node.status = TaskStatus::Claimed;", self.src)
+        self.assertIn("node.claimed_by = Some(self.id.clone());", self.src)
+        result = run_kernel_lib_test("claim_and_complete_hootl_only")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("claim_and_complete_hootl_only", result.stdout)
+
+    def test_inv_018_claim_refuses_non_hootl_work(self):
+        self.assertIn("node.realm != TaskRealm::Digital", self.src)
+        self.assertIn("node.status != TaskStatus::Open", self.src)
+        self.assertIn("AgentError::NotClaimable", self.src)
+
+    def test_inv_019_complete_sets_done(self):
+        self.assertIn("node.status = TaskStatus::Done;", self.src)
+        result = run_kernel_lib_test("claim_and_complete_hootl_only")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_inv_021_claim_next_reports_no_work(self):
+        self.assertIn("AgentError::NoWork", self.src)
+        result = run_kernel_lib_test("claim_next_reports_no_work_on_empty_graph")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("claim_next_reports_no_work_on_empty_graph", result.stdout)
+
+    def test_st_013_open_claim_moves_to_claimed(self):
+        self.assertIn("node.status != TaskStatus::Open", self.src)
+        self.assertIn("node.status = TaskStatus::Claimed;", self.src)
+
+    def test_st_014_claimed_complete_moves_to_done(self):
+        self.assertIn("node.status != TaskStatus::Claimed", self.src)
+        self.assertIn("node.status = TaskStatus::Done;", self.src)
 
 
 if __name__ == "__main__":

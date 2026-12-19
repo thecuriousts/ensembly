@@ -180,7 +180,8 @@ fn rerank_replies_that_break_the_contract_are_malformed() {
 
 #[test]
 fn transport_failures_are_errors_for_every_client() {
-    let closed = format!("http://127.0.0.1:{}/v1", FakeServer::closed_port());
+    let closed_hold = FakeServer::closed_port();
+    let closed = format!("http://127.0.0.1:{}/v1", closed_hold.port());
     let sick = FakeServer::start(|_| Reply {
         status: 503,
         ..Reply::ok("{}")

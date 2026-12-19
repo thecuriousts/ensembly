@@ -202,7 +202,8 @@ fn a_host_failing_its_health_check_is_skipped_without_a_call() {
 
 #[test]
 fn all_hosts_down_skips_tier() {
-    let closed = format!("http://127.0.0.1:{}/v1", FakeServer::closed_port());
+    let closed_hold = FakeServer::closed_port();
+    let closed = format!("http://127.0.0.1:{}/v1", closed_hold.port());
     let registry = registry(&closed, &closed);
     let pool = pool(&registry, &["box-model"], &Clock::new());
 
@@ -424,7 +425,8 @@ fn fallback_to_other_host_logs_that_models_ref() {
 
 #[test]
 fn no_healthy_service_follows_the_tasks_cloud_policy() {
-    let closed = format!("http://127.0.0.1:{}/v1", FakeServer::closed_port());
+    let closed_hold = FakeServer::closed_port();
+    let closed = format!("http://127.0.0.1:{}/v1", closed_hold.port());
     let registry = registry(&closed, &closed);
     let dir = tempfile::tempdir().expect("fixture");
     let ladder = ladder_over(pool(&registry, &["box-model"], &Clock::new()), dir.path());

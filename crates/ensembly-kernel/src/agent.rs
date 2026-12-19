@@ -253,5 +253,24 @@ mod tests {
         assert_eq!(g.nodes["noise"].status, TaskStatus::Open);
         assert!(agent.claim(&mut g, &cp, "a", now).is_ok());
         assert_eq!(g.nodes["a"].status, TaskStatus::Claimed);
+        assert_eq!(g.nodes["a"].claimed_by.as_deref(), Some("swarm-1"));
+        let other = AgentWorker::new("swarm-2");
+        let stolen = other.complete(&mut g, "a", now).unwrap_err();
+        assert!(
+            matches!(stolen, AgentError::NotOwned(_)),
+            "complete must refuse a foreign claim: {stolen:?}"
+        );
+        assert_eq!(g.nodes["a"].status, TaskStatus::Claimed);
+        agent.complete(&mut g, "a", now).unwrap();
+        assert_eq!(g.nodes["a"].status, TaskStatus::Done);
+    }
+
+    #[test]
+    fn claim_next_reports_no_work_on_empty_graph() {
+        let mut g = DepGraph::new();
+        let cp = compute_critical_path(&g, 0).unwrap();
+        let agent = AgentWorker::new("swarm-1");
+        let err = agent.claim_next(&mut g, &cp, Utc::now()).unwrap_err();
+        assert_eq!(err, AgentError::NoWork);
     }
 }
