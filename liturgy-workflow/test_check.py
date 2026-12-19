@@ -395,6 +395,85 @@ class RefreshCommandTest(unittest.TestCase):
         self.assertEqual(check.main(["nope"]), 2)
 
 
+def _write_skill_tree(skill, extra=None):
+    skill.mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: liturgy-workflow\ndescription: Portable skill tree.\n---\n# skill\n",
+        encoding="utf-8",
+    )
+    refs = skill / "references"
+    refs.mkdir()
+    (refs / "sdlc-core.md").write_text("# core\n", encoding="utf-8")
+    overlay = skill / "overlays" / "visualizer"
+    overlay.mkdir(parents=True)
+    (overlay / "README.md").write_text("# overlay\n", encoding="utf-8")
+    (overlay / "liturgy-scripts.json").write_text('{"scripts": {}}\n', encoding="utf-8")
+    if extra:
+        extra(skill)
+
+
+class SkillTreeTest(unittest.TestCase):
+    def test_references_folder_is_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = Path(tmp) / "liturgy-workflow"
+            _write_skill_tree(skill)
+            self.assertEqual(check.skill_tree_findings(skill), [])
+
+    def test_nested_overlay_project_and_json_are_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = Path(tmp) / "liturgy-workflow"
+            _write_skill_tree(skill)
+            nested = skill / "overlays" / "visualizer" / "liturgy-scripts.json"
+            self.assertTrue(nested.is_file())
+            self.assertEqual(check.skill_tree_findings(skill), [])
+
+    def test_unknown_top_level_skill_subdirectory_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = Path(tmp) / "liturgy-workflow"
+            _write_skill_tree(skill)
+            (skill / "scripts").mkdir()
+            (skill / "scripts" / "extra.sh").write_text("echo no\n", encoding="utf-8")
+            findings = check.skill_tree_findings(skill)
+            self.assertTrue(any(item.startswith("unknown-skill-dir:") for item in findings))
+            self.assertTrue(any("scripts" in item for item in findings))
+
+    def test_skill_tree_hash_covers_references_and_overlays(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = Path(tmp) / "liturgy-workflow"
+            _write_skill_tree(skill)
+            first = check.skill_tree_hash(skill)
+            second = check.skill_tree_hash(skill)
+            self.assertEqual(first, second)
+            self.assertRegex(first, r"^[0-9a-f]{64}$")
+            only_skill = Path(tmp) / "plain"
+            only_skill.mkdir()
+            (only_skill / "SKILL.md").write_bytes((skill / "SKILL.md").read_bytes())
+            self.assertNotEqual(first, check.skill_tree_hash(only_skill))
+            (skill / "overlays" / "visualizer" / "liturgy-scripts.json").write_text(
+                '{"scripts": {"liturgy:guard": "bash scripts/liturgy-guard.sh"}}\n',
+                encoding="utf-8",
+            )
+            self.assertNotEqual(first, check.skill_tree_hash(skill))
+
+    def test_shipped_skill_tree_matches_the_index_hash(self):
+        skill = ROOT / "reference" / "skills" / "liturgy-workflow"
+        self.assertTrue((skill / "references").is_dir())
+        self.assertTrue((skill / "overlays" / "visualizer").is_dir())
+        self.assertEqual(check.skill_tree_findings(skill), [])
+        rows = check.parse_tsv(
+            (ROOT / "index" / "skills.tsv").read_text(encoding="utf-8"),
+            check.TABLES["skills"]["columns"],
+        )
+        row = next(item for item in rows if item["id"] == "liturgy-workflow")
+        self.assertEqual(row["content_hash"], check.skill_tree_hash(skill))
+        skill_text = (skill / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("docs/liturgy/", skill_text)
+        self.assertNotIn("/" + "workspace" + "/", skill_text)
+        self.assertIn("references/sdlc-core.md", skill_text)
+        self.assertIn("overlays/visualizer/", skill_text)
+        self.assertGreaterEqual(skill_text.count("```mermaid"), 2)
+
+
 class RootTest(unittest.TestCase):
     def test_repo_tables_match_the_schema(self):
         self.assertEqual(check.validate_root(ROOT), [])

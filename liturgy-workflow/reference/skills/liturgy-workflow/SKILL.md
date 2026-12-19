@@ -1,13 +1,13 @@
 ---
 name: liturgy-workflow
-description: Project init, Phases 0-7, Validation Phase, Liturgy Guard, adaptate, docs/liturgy/NEW-PRODUCT-BUILD-PROCEDURE.md, and docs/liturgy/liturgy-workflow-validation.md.
+description: Project init, Phases 0-7, Validation Phase, Liturgy Guard, adaptate, references/, and overlays/visualizer/.
 ---
 
 # Liturgy Workflow
 
 Workflow := thinking order for Phases 0-7 and V.
 Liturgy Guard := CI + pre-push enforcement. `adaptate` := runtime enforcement.
-Home := {docs/liturgy/NEW-PRODUCT-BUILD-PROCEDURE.md, docs/liturgy/liturgy-workflow-validation.md}.
+Home := {references/, overlays/visualizer/}.
 DefaultSkill := {liturgy-workflow}. Forest build from prompts/refresh.prompt.md is optional.
 V ⊂ this skill. Order := Init → P0 → P1 → P2 → P3 → P4 → P5 → P6 → V → P7.
 
@@ -29,6 +29,19 @@ Init writes files. A prose plan does not finish Init.
 
 ## Lifecycle P0 → P6 → V → P7
 
+```mermaid
+flowchart LR
+  Init --> P0 --> P1 --> P2 --> P3 --> P4 --> P5 --> P6 --> V --> P7
+  P1 --- S1["Surface_1"]
+  P2 --- Sn["Surface_n+1 + M"]
+  P3 --- Z["zero-state"]
+  P4 --- N["native targets"]
+  P5 --- F["flow ≠ plumbing"]
+  P6 --- A["adaptate hardening"]
+  V --- Val["Validation Phase V"]
+  P7 --- E["E2E + subtraction"]
+```
+
 P0 := (problem, actors_{human∪agent}, action*, metrics[1..3], kill).
 P1 := Surface_1 only (primary entry: command, API, op, or screen) ∧ bounded scope ∧ worked example ∧ BDD ≺ code.
 P2 := Surface_{n+1} only when Surface_n demands it ∧ state machine M ∧ transition matrix.
@@ -38,28 +51,28 @@ P5 := flow ≠ plumbing ∧ |files| minimal ∧ adapter only at 3rd caller ∧ z
 P6 := adaptate(error, offline, timeout, partial) ∧ security/privacy ∧ observability ∧ versioning ∧ rollback.
 V := Validation Phase between Building and Releasing.
 P7 := E2E(human ∧ agent) ∧ metrics(P0) ∧ subtract unused work.
-Ref(Web/UI) := docs/liturgy/NEW-PRODUCT-BUILD-PROCEDURE.md (single-viewport Screen 1, desktop ⊥ tablet ⊥ mobile, empty-view CTA, a11y).
 Loop := BDD ≺ design ≺ code; T_blind ≺ implementation; red then green; mutate; coverage; CRAP.
-Depth := docs/liturgy/NEW-PRODUCT-BUILD-PROCEDURE.md.
+Depth := references/sdlc-core.md. Profile := references/{web-ui,cli-library,service-api}.md.
 
 ## Validation Phase V
 
-# Liturgy Workflow — Validation Phase (Entry Artifact)
 ```mermaid
 flowchart LR
   G[Check R] --> B[BDD] --> T[TDD] --> M[MBT] --> P[PBT] --> U[Mutation] --> F[Formal] --> A[adaptate] --> RC[RC Chaos/Pen] --> Prod[Prod]
   I[Invariants I, Model M] -.-> F & M
   RC -.->|break f| I & G & B
 ```
-**Ownership:** Owned by `Liturgy Workflow` (Validation Phase between Building and Releasing; not a standalone skill or plugin). Executed in CI by `Liturgy Guard` · Runtime: `adaptate`.
-**Domain:** code `C`, model `M`, reachable states `S(M)`, invariants `I`, standing rules `R`, candidate `RC`, production `P`.
-**Check:** `Check(b) ⇔ (b ∈ R) ∨ Yes(Peramanathan, {t_fail, δ_plan})` — novel bug class escalates before fix.
-1. **BDD:** `Spec(u) ≺ C` — observable `Given/When/Then` predicate before code.
-2. **TDD:** `T_blind(e) ≺ C` — blind test function over invisible technical edges before code.
-3. **MBT:** `∀π ∈ Paths(M): C(π) ≡ M(π)` — path-walk conformance of `C` to model `M`.
-4. **PBT:** `∀x ~ D_rand: I(C(x))` — empirical randomized sampling of invariants `I`.
-5. **Mutation:** `∀δ ∈ Δ(C): T(C) = pass ⇒ T(C ⊕ δ) = fail` (`+ coverage, CRAP`) — perturbation flips pass to fail.
-6. **Formal:** `∀s ∈ S(M): I(s)` — universal proof over reachable states (no sampling, no oracle); `i ∉ I` silent ⇒ `Weight_review(I) = Weight_review(M)`.
-7. **RC:** `Ψ(RC) = Chaos(RC) ∧ PenTest(RC)`; stable `Ψ(RC) ⇒ RC → P` (alpha/beta/RC only); break `f ↦ (I ∪ {i_f}, Spec ∪ {u_f}, R ∪ {r_f})`.
-**Stately = ∅:** `Export(M_src → chart) ∧ Diff(chart, chart_HEAD) ∧ Inventory_src(M_src)` (from source, not XState runtime).
-**Tradeoff:** `τ_proof = 10–15 min / PR ≪ τ_debug(bad merge)`. **Full Procedure:** `docs/liturgy/NEW-PRODUCT-BUILD-PROCEDURE.md`
+
+Entry artifact := references/validation.md. Full procedure := references/sdlc-core.md.
+
+## References
+
+- Generic SDLC: [references/sdlc-core.md](references/sdlc-core.md)
+- Validation Phase: [references/validation.md](references/validation.md)
+- Web/UI: [references/web-ui.md](references/web-ui.md)
+- CLI / library / engine: [references/cli-library.md](references/cli-library.md)
+- Service / API / worker: [references/service-api.md](references/service-api.md)
+
+## Worked Overlay
+
+Init result on a real Web/UI + runner + SDK project: [overlays/visualizer/](overlays/visualizer/).

@@ -2,7 +2,7 @@
 
 Status: for review. Nothing is built or pushed. Builds on `DESIGN.md` (liturgy, step 1). Where it differs, the doc says why.
 
-> **Canonical Naming & Validation Phase Ownership (19 Dec 2026):** Liturgy Workflow is **Liturgy Workflow** (working procedure and thinking order); codebase `liturgy` is **Liturgy Guard** (executable CI enforcement), paired with `adaptate` at runtime. Flow's `verify` state (`V["verify"]`) enters the **Layered Verification Validation Phase** directly inside Flow (`/workspace/ops/rules/liturgy-workflow-validation.md`, full procedure `/workspace/ops/rules/NEW-PRODUCT-BUILD-PROCEDURE.md`) — never a separate standalone skill or plugin. Agents load Flow, Flow points to the thin declarative validation entry artifact for layer names and diagram, and Liturgy Guard executes the prescribed CI checks.
+> **Canonical Naming & Validation Phase Ownership (19 Dec 2026):** Liturgy Workflow is **Liturgy Workflow** (working procedure and thinking order); codebase `liturgy` is **Liturgy Guard** (executable CI enforcement), paired with `adaptate` at runtime. Flow's `verify` state (`V["verify"]`) enters the **Layered Verification Validation Phase** directly inside Flow (`reference/skills/liturgy-workflow/references/validation.md`, full procedure `reference/skills/liturgy-workflow/references/sdlc-core.md`) — never a separate standalone skill or plugin. Agents load Flow, Flow points to the thin declarative validation entry artifact for layer names and diagram, and Liturgy Guard executes the prescribed CI checks.
 
 ## 1. What it is, in plain words
 

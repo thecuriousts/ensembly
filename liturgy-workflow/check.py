@@ -128,6 +128,8 @@ RECORD_FIELDS = [
     "index_hash",
 ]
 HOST_ALIAS = ("laptop-1", "laptop-2", "mac-mini")
+SKILL_TOP_DIRS = ("overlays", "references")
+SKILL_SKIP_NAMES = {"__pycache__"}
 
 
 def parse_tsv(text, columns):
@@ -651,6 +653,52 @@ def _hash_file(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _skill_tree_files(skill_dir):
+    skill_dir = Path(skill_dir)
+    files = []
+    if not skill_dir.is_dir():
+        return files
+    for path in skill_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        if any(part in SKILL_SKIP_NAMES or part.endswith(".bak") for part in path.parts):
+            continue
+        files.append(path)
+    files.sort(key=lambda item: item.relative_to(skill_dir).as_posix())
+    return files
+
+
+def skill_tree_hash(skill_dir):
+    skill_dir = Path(skill_dir)
+    digest = hashlib.sha256()
+    for path in _skill_tree_files(skill_dir):
+        rel = path.relative_to(skill_dir).as_posix()
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def skill_tree_findings(skill_dir):
+    skill_dir = Path(skill_dir)
+    findings = []
+    if not skill_dir.is_dir():
+        return [f"missing-file: {skill_dir.as_posix()}"]
+    if not (skill_dir / "SKILL.md").is_file():
+        findings.append(f"missing-file: {(skill_dir / 'SKILL.md').as_posix()}")
+    for child in sorted(skill_dir.iterdir(), key=lambda item: item.name):
+        if child.name in SKILL_SKIP_NAMES or child.name.endswith(".bak"):
+            continue
+        if child.is_file():
+            if child.name != "SKILL.md":
+                findings.append(f"unknown-skill-file: {child.name}")
+            continue
+        if child.is_dir() and child.name not in SKILL_TOP_DIRS:
+            findings.append(f"unknown-skill-dir: {child.name}")
+    return findings
+
+
 def routing_index_hash(root):
     root = Path(root)
     digest = hashlib.sha256()
@@ -722,7 +770,9 @@ def validate_root(root):
         if not path.is_file():
             findings.append(f"missing-file: {row['path']}")
             continue
-        if _hash_file(path) != row["content_hash"]:
+        skill_dir = path.parent
+        findings.extend(skill_tree_findings(skill_dir))
+        if skill_tree_hash(skill_dir) != row["content_hash"]:
             findings.append(f"bad-hash: {row['id']}")
     findings.extend(_validate_extra(root, schema))
     findings.extend(index_hash_findings(root))

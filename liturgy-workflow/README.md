@@ -26,7 +26,8 @@ An installed copy and a pinned repo copy can both be in the index. Different con
 | `index/index_hash` | Hash of the route tables and the skill index. The checker compares it in process |
 | `prompts/refresh.prompt.md` | Optional steps that discover roots, select skills, and port a script |
 | `ported/` | A copied script and its test. The installed skill stays in place |
-| `reference/skills/` | Default skill files. The shipped default is `liturgy-workflow`. Read them. Do not write them during refresh. |
+| `DESIGN.md` | Design note for the skill-routing machine. Validation Phase links point at the portable skill tree |
+| `reference/skills/` | Default skill files. The shipped default is `liturgy-workflow`, with `references/` and `overlays/`. Read them. Do not write them during refresh. |
 | `MERGE-PATH.md` | How this router meets the flow stack |
 | `check.py` | Checks the tables. `refresh` writes the index, the selection, and a port |
 
