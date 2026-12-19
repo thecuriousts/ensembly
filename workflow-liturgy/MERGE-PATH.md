@@ -6,7 +6,7 @@ Liturgy chooses which skill a harness loads. The flow stack runs the work after 
 
 | Piece | Where | Owns |
 | --- | --- | --- |
-| Workflow liturgy | `workflow-liturgy/` | The skill to load. The walk is entry, precondition, next, summit proof, and a retry limit of 2. The route record goes to Ensembly memory. |
+| Liturgy Workflow | `workflow-liturgy/` | The skill to load. The walk is entry, precondition, next, summit proof, and a retry limit of 2. The route record goes to Ensembly memory. |
 | Flowingstack | `marketplaces/cursor/flowingstack` | The ship path and its eighteen skills: flowingstack, intelli-route, route-rule, task-contract, eval-freeze, run-ledger, grill-rubric, doctor, record-view, pstack-map, aihero-map, tomato-loop, harvest, capture-sweep, capture-calendar, capture-chat, capture-mail, capture-pr. |
 | Flow graph | [machine.ts](https://github.com/p10ns11y/visualizer/blob/ddfc687c68e83f19c629a9583ad88d0afd23a199/packages/core/src/flow/machine.ts) at `ddfc687` | `flowMachine` on XState 6.0.0-beta.5. Stage and mode run in parallel. Stages are asking, editing, choosing tools, building, and done. Live and paused sit under the first four stages. Mode is simple or advanced. |
 | Liturgy crate | [packages/liturgy](https://github.com/p10ns11y/visualizer/blob/ddfc687c68e83f19c629a9583ad88d0afd23a199/packages/liturgy/README.md) in [pull request 14](https://github.com/p10ns11y/visualizer/pull/14) | A check of that graph. [Eval 1](https://github.com/p10ns11y/visualizer/blob/ddfc687c68e83f19c629a9583ad88d0afd23a199/docs/evidence/liturgy-eval-1.md) records 18 states and 60 transitions. The walker reads `on` targets. |
@@ -17,7 +17,7 @@ The visualizer main tree read for this note lists `packages/cli`, `packages/runn
 
 ```mermaid
 flowchart LR
-  intent["intent"] --> liturgy["workflow liturgy"]
+  intent["intent"] --> liturgy["Liturgy Workflow"]
   liturgy --> skill["one skill"]
   skill --> flow["flowingstack skill"]
   flow --> graph["flowMachine walk"]
