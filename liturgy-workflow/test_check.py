@@ -4,6 +4,7 @@ The tables are the router. These tests name the failures the check must catch.
 """
 
 import importlib.util
+import hashlib
 import json
 import shutil
 import tempfile
@@ -454,6 +455,14 @@ class SkillTreeTest(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertNotEqual(first, check.skill_tree_hash(skill))
+
+    def test_skill_tree_skips_pycache_and_bak_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = Path(tmp) / "liturgy-workflow"
+            _write_skill_tree(skill)
+            (skill / "__pycache__").mkdir()
+            (skill / "notes.bak").write_text("backup\n", encoding="utf-8")
+            self.assertEqual(check.skill_tree_findings(skill), [])
 
     def test_shipped_skill_tree_matches_the_index_hash(self):
         skill = ROOT / "reference" / "skills" / "liturgy-workflow"
@@ -933,6 +942,65 @@ class AgentPluginsRefreshTest(unittest.TestCase):
         prompt = (ROOT / "prompts" / "refresh.prompt.md").read_text(encoding="utf-8")
         self.assertIn("Read `plugin.json` at the plugin root", prompt)
         self.assertIn("`hooks: <plugin> 1.1.0`", prompt)
+
+
+class ContractCliTest(unittest.TestCase):
+    def test_export_graph_and_diff_and_cli_commands(self):
+        code = check.main(["verify-overlay", "--overlay", "visualizer"])
+        self.assertEqual(code, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "graph.json"
+            self.assertEqual(check.main(["export-graph", "--out", str(out_file)]), 0)
+            payload = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertEqual(payload["schema_version"], check.GRAPH_SCHEMA)
+            self.assertFalse(check.diff_graph(payload, payload)["changed"])
+        self.assertEqual(
+            check.main(["export-graph", "--out", "reference/nope.json"]),
+            1,
+        )
+        self.assertEqual(
+            check.main(["ablate", "--intent", "layered verification", "--drop-entry", "layered verification"]),
+            0,
+        )
+        self.assertEqual(
+            check.main(["ablate", "--intent", "layered verification", "--drop-edge", "liturgy-workflow:summit"]),
+            0,
+        )
+        self.assertEqual(
+            check.main(["ablate", "--intent", "layered verification", "--drop-forest", "product"]),
+            0,
+        )
+        self.assertEqual(
+            check.main(["ablate", "--intent", "layered verification", "--drop-entry", "missing"]),
+            1,
+        )
+        self.assertEqual(check.main(["verify-overlay", "--overlay", "missing"]), 1)
+
+    def test_overlay_manifest_validation_in_root_and_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = Path(tmp) / "liturgy-workflow"
+            _write_skill_tree(skill)
+            ov = skill / "overlays" / "visualizer"
+            scripts_path = ov / "liturgy-scripts.json"
+            digest = hashlib.sha256(scripts_path.read_bytes()).hexdigest()
+            (ov / "overlay.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": check.OVERLAY_SCHEMA,
+                        "overlay": "visualizer",
+                        "repo": "p10ns11y/visualizer",
+                        "commit": "a" * 40,
+                        "files": {
+                            "liturgy-scripts.json": {
+                                "upstream": "package.json#scripts.liturgy:*",
+                                "sha256": digest,
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(check.overlay_manifest_findings(skill), [])
 
 
 if __name__ == "__main__":

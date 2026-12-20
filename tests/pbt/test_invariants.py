@@ -182,5 +182,33 @@ class AgentClaimProperties(unittest.TestCase):
         self.assertIn("claim_and_complete_hootl_only", result.stdout)
 
 
+class AblationProperties(unittest.TestCase):
+    def test_inv_025_ablate_is_read_only_and_reports_delta(self):
+        tables = {}
+        for name, spec in check.TABLES.items():
+            tables[name] = check.parse_tsv(
+                (LITURGY / spec["file"]).read_text(encoding="utf-8"),
+                spec["columns"],
+            )
+        before_bytes = {
+            spec["file"]: (LITURGY / spec["file"]).read_bytes()
+            for spec in check.TABLES.values()
+        }
+        stored = (LITURGY / "index" / "index_hash").read_text(encoding="utf-8").strip()
+        for _ in range(15):
+            intent = f"layered verification {token(4)}"
+            base_rec, base_how = check.route_intent(tables, intent, stored, RNG.choice(check.HOST_ALIAS))
+            ablated = check.ablate_tables(tables, drop_entry="layered verification")
+            abl_rec, abl_how = check.route_intent(ablated, intent, stored, base_rec["host"])
+            self.assertEqual(base_how, "match")
+            self.assertEqual(abl_how, "fallback")
+            self.assertNotEqual((base_how, base_rec), (abl_how, abl_rec))
+        after_bytes = {
+            spec["file"]: (LITURGY / spec["file"]).read_bytes()
+            for spec in check.TABLES.values()
+        }
+        self.assertEqual(before_bytes, after_bytes)
+
+
 if __name__ == "__main__":
     unittest.main()

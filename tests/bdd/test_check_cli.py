@@ -73,5 +73,40 @@ class CheckCliBdd(unittest.TestCase):
         self.assertIn("usage:", result.stderr)
 
 
+class NewCliCommandsBdd(unittest.TestCase):
+    def test_given_shipped_tables_when_export_graph_runs_then_contract_is_deterministic(self):
+        """Given shipped liturgy tables. When export-graph runs twice. Then output is identical graph-export.v1 JSON."""
+        first = run_check("export-graph")
+        second = run_check("export-graph")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(first.stdout, second.stdout)
+        payload = json.loads(first.stdout)
+        self.assertEqual(payload["schema_version"], "graph-export.v1")
+        self.assertEqual(payload["id"], "liturgy-workflow")
+
+    def test_given_shipped_overlay_when_verify_overlay_runs_then_ok(self):
+        """Given the visualizer overlay manifest. When verify-overlay runs. Then it reports overlay ok."""
+        result = run_check("verify-overlay", "--overlay", "visualizer")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("overlay ok", result.stdout)
+
+    def test_given_layered_entry_when_ablated_then_route_delta_is_changed(self):
+        """Given a matched intent. When its entry row is ablated. Then delta is changed and files stay untouched."""
+        result = run_check(
+            "ablate",
+            "--intent",
+            "layered verification",
+            "--drop-entry",
+            "layered verification",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["schema_version"], "liturgy-ablation.v1")
+        self.assertEqual(report["delta"], "changed")
+        self.assertEqual(report["baseline"]["how"], "match")
+        self.assertEqual(report["ablated"]["how"], "fallback")
+
+
 if __name__ == "__main__":
     unittest.main()

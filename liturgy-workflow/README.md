@@ -80,3 +80,15 @@ python3 -m unittest discover -s ported -p 'test_*.py'
 ```bash
 python3 check.py refresh --root cursor-user=<user skills> --root cursor-plugin-cache=<plugin cache>
 ```
+
+## Graph, Overlay, and Ablation
+
+```bash
+python3 check.py export-graph [--out <path>]
+python3 check.py verify-overlay --overlay visualizer [--against <repo-dir>]
+python3 check.py ablate --intent "layered verification" --drop-entry "layered verification"
+```
+
+- `export-graph` validates the tables and graph soundness (no cycles, no dead ends, no unreachable edges), then prints byte-stable `graph-export.v1` JSON.
+- `verify-overlay` checks `overlays/*/overlay.json` (`liturgy-overlay.v1`) SHA-256 digests and optionally diffs mirrored files against a local checkout.
+- `ablate` runs read-only in-memory routing with one entry, edge, or forest removed and prints `liturgy-ablation.v1` JSON showing `changed` or `unchanged`.

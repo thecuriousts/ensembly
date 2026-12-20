@@ -10,5 +10,6 @@ Live tree: [p10ns11y/visualizer](https://github.com/p10ns11y/visualizer) `main` 
 | [invariants.md](invariants.md) | `docs/invariants.md` (`INV-001`..`INV-014`, `TR-001`..`TR-013`) |
 | [liturgy-scripts.json](liturgy-scripts.json) | The 10 `liturgy:*` scripts in `package.json` |
 | [improvements.md](improvements.md) | Findings `init` surfaced and how `#141` (`cd757494`, merged into `8396a81f`) resolved them |
+| [overlay.json](overlay.json) | Integrity manifest (`liturgy-overlay.v1`) pinning upstream commit and SHA-256 digests |
 
 Load the generic core from [../../references/sdlc-core.md](../../references/sdlc-core.md) and the Web/UI profile from [../../references/web-ui.md](../../references/web-ui.md). This overlay is a worked result, not a second procedure.
