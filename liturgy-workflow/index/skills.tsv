@@ -1,2 +1,2 @@
 id	harness	source	path	description	triggers	content_hash
-liturgy-workflow	reference	reference	reference/skills/liturgy-workflow/SKILL.md	Project init, Phases 0-7, Validation Phase, Liturgy Guard, adaptate, references/, and overlays/visualizer/.	liturgy-workflow	f502cad791b24d91096492d872311f320483b8611c0bbf43a4dedca6c94dc052
+liturgy-workflow	reference	reference	reference/skills/liturgy-workflow/SKILL.md	Project init, Phases 0-7, Validation Phase, Liturgy Guard, adaptate, references/, and overlays/visualizer/.	liturgy-workflow	87d7cc4549c8ea11201ee81f6951e22102037954354c4a9003fe4c923faa5921
