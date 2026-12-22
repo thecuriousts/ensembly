@@ -258,8 +258,9 @@ class OverlayAndGraphEdges(unittest.TestCase):
         without_edge = check.ablate_tables(tables, drop_edge="liturgy-workflow:summit")
         self.assertEqual(len(without_edge["next"]), len(tables["next"]) - 1)
         without_forest = check.ablate_tables(tables, drop_forest="product")
-        self.assertEqual(without_forest["forests"], [])
-        self.assertEqual(without_forest["entries"], [])
+        self.assertFalse(any(r["forest"] == "product" for r in without_forest["forests"]))
+        self.assertFalse(any(r["forest"] == "product" for r in without_forest["entries"]))
+        self.assertEqual(len(without_forest["forests"]), len(tables["forests"]) - 1)
         with self.assertRaises(ValueError):
             check.ablate_tables(tables, drop_entry="does not exist")
         with self.assertRaises(ValueError):

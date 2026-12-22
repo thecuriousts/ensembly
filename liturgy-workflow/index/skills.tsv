@@ -1,2 +1,3 @@
 id	harness	source	path	description	triggers	content_hash
+archify-lite	reference	pinned	ported/archify-lite/SKILL.md	Emit a compact cited diagram IR (<= 6 KB) and project it to Excalidraw, SVG, or lightweight HTML-in-canvas without committing 1 MB runtimes into source repos.	archify-lite	8ab7a8b120673911cf15eafd67b25b45bb9be7efa362e2889111131aebb0c1f6
 liturgy-workflow	reference	reference	reference/skills/liturgy-workflow/SKILL.md	Project init, Phases 0-7, Validation Phase, Liturgy Guard, adaptate, references/, and overlays/visualizer/.	liturgy-workflow	87d7cc4549c8ea11201ee81f6951e22102037954354c4a9003fe4c923faa5921

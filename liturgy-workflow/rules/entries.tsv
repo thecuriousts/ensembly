@@ -1,4 +1,6 @@
 intent_pattern	forest	entry_skill	status	origin
+archify lite	diagram	archify-lite	active	hand
+architecture diagram	diagram	archify-lite	active	hand
 layered verification	product	liturgy-workflow	active	hand
 project init	product	liturgy-workflow	active	hand
 validation phase	product	liturgy-workflow	active	hand
