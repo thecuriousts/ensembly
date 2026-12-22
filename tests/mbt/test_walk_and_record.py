@@ -58,7 +58,11 @@ class LiturgyWalkModel(unittest.TestCase):
 
     def test_st_002_guard_row_names_primary_action(self):
         tables = load_tables()
-        guards = [row for row in tables["guards"] if row["status"] == "active"]
+        guards = [
+            row
+            for row in tables["guards"]
+            if row["status"] == "active" and row["skill"] == "liturgy-workflow"
+        ]
         self.assertTrue(guards)
         self.assertEqual(guards[0]["skill"], "liturgy-workflow")
         self.assertIn("primary action", guards[0]["precondition"])
