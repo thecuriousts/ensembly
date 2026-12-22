@@ -1003,5 +1003,41 @@ class ContractCliTest(unittest.TestCase):
             self.assertEqual(check.overlay_manifest_findings(skill), [])
 
 
+class ArchifyLiteRegistrationTest(unittest.TestCase):
+    def test_archify_lite_is_indexed_with_matching_sha256(self):
+        skill_path = ROOT / "ported" / "archify-lite" / "SKILL.md"
+        self.assertTrue(skill_path.is_file())
+        rows = check.parse_tsv(
+            (ROOT / "index" / "skills.tsv").read_text(encoding="utf-8"),
+            check.TABLES["skills"]["columns"],
+        )
+        row = next(item for item in rows if item["id"] == "archify-lite")
+        self.assertEqual(row["source"], "pinned")
+        self.assertEqual(row["path"], "ported/archify-lite/SKILL.md")
+        expected_hash = hashlib.sha256(skill_path.read_bytes()).hexdigest()
+        self.assertEqual(row["content_hash"], expected_hash)
+
+    def test_archify_lite_routes_from_table_and_passes_graph_soundness(self):
+        out = StringIO()
+        err = StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = check.main(
+                [
+                    "route",
+                    "--intent",
+                    "architecture diagram for this repo",
+                    "--host",
+                    "laptop-1",
+                ]
+            )
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        record = json.loads(out.getvalue())
+        self.assertEqual(record["forest"], "diagram")
+        self.assertEqual(record["entry"], "archify-lite")
+        self.assertEqual(record["walk"], ["archify-lite"])
+        self.assertEqual(check.validate_decision(record), [])
+        self.assertEqual(check.check_graph_soundness(load_tables(ROOT)), [])
+
+
 if __name__ == "__main__":
     unittest.main()

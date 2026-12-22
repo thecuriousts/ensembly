@@ -1,2 +1,3 @@
 forest	entry_skill	purpose	summit_proof	status	origin
+diagram	archify-lite	Emit a compact cited diagram IR and project it to lightweight canvas targets.	The IR is under 6 KB, every cited edge resolves at HEAD, and no heavy runtime is committed.	active	hand
 product	liturgy-workflow	Build a new product through Liturgy Workflow and layered verification.	The walk names liturgy-workflow and the validation phase is recorded.	active	hand
