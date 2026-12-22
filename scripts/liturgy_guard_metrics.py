@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import ast
+import copy
 import importlib.util
+import io
+import json
 import os
 import re
 import shutil
@@ -12,17 +15,43 @@ import subprocess
 import sys
 import tempfile
 import trace
+import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 LITURGY = REPO / "liturgy-workflow"
 CHECK = LITURGY / "check.py"
 INVARIANTS = REPO / "docs" / "invariants.md"
+RECORD_RS = REPO / "crates" / "ensembly-schema" / "src" / "record.rs"
 ID_RE = re.compile(r"\b((?:INV|ST)-\d{3})\b")
 TRANSITION_RE = re.compile(
     r"^\|\s*((?:INV|ST)-\d{3})\s*\|\s*([^|]+)\|\s*([^|]+)\|\s*([^|]+)\|",
     re.MULTILINE,
 )
+
+MUTATION_TARGETS = {
+    "parse_tsv",
+    "validate_decision",
+    "_skill_path_is_bad",
+    "skill_tree_findings",
+    "overlay_manifest_findings",
+    "index_hash_findings",
+    "check_graph_soundness",
+}
+
+COMPARE_SWAPS = {
+    ast.Eq: ast.NotEq,
+    ast.NotEq: ast.Eq,
+    ast.In: ast.NotIn,
+    ast.NotIn: ast.In,
+    ast.LtE: ast.Gt,
+    ast.Gt: ast.LtE,
+}
+
+BOOL_SWAPS = {
+    ast.And: ast.Or,
+    ast.Or: ast.And,
+}
 
 
 def fail(message: str) -> None:
@@ -66,7 +95,6 @@ def cyclomatic(node: ast.AST) -> int:
 def function_spans(path: Path) -> list[tuple[str, int, int, int]]:
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source)
-    lines = source.splitlines()
     spans = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
@@ -79,7 +107,6 @@ def function_spans(path: Path) -> list[tuple[str, int, int, int]]:
                     spans.append((f"{node.name}.{item.name}", item.lineno, end, cyclomatic(item)))
     if not spans:
         fail(f"no functions in {path}")
-    _ = lines
     return spans
 
 
@@ -89,8 +116,6 @@ def cover_check_py() -> tuple[set[int], float]:
     os.environ["PYTHONPATH"] = str(LITURGY) + (os.pathsep + env_pythonpath if env_pythonpath else "")
 
     def exercise() -> None:
-        import unittest
-
         loader = unittest.TestLoader()
         suite = unittest.TestSuite()
         sys.path.insert(0, str(LITURGY))
@@ -136,10 +161,7 @@ def cmd_crap() -> None:
     failed = []
     for name, start, end, complexity in function_spans(CHECK):
         needed = {lineno for lineno in executable_lines(CHECK) if start <= lineno <= end}
-        if not needed:
-            coverage = 1.0
-        else:
-            coverage = len(needed & executed) / len(needed)
+        coverage = 1.0 if not needed else len(needed & executed) / len(needed)
         crap = (complexity ** 2) * ((1.0 - coverage) ** 3) + complexity
         print(f"CRAP {crap:.2f} cc={complexity} cov={coverage:.2f} {name}")
         worst = max(worst, crap)
@@ -150,8 +172,8 @@ def cmd_crap() -> None:
         fail("CRAP limit exceeded:\n" + "\n".join(failed))
 
 
-def load_check(path: Path):
-    spec = importlib.util.spec_from_file_location("check_under_mutation", path)
+def load_module_from(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         fail(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
@@ -159,80 +181,140 @@ def load_check(path: Path):
     return module
 
 
-def mutant_killed(module) -> bool:
+def _collect_mutation_sites(tree: ast.Module) -> list[tuple[str, int, str, int]]:
+    """Return list of (fn_name, node_index, kind, op_index)."""
+    sites: list[tuple[str, int, str, int]] = []
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.FunctionDef) or stmt.name not in MUTATION_TARGETS:
+            continue
+        for idx, node in enumerate(ast.walk(stmt)):
+            if isinstance(node, ast.Compare):
+                for op_i, op in enumerate(node.ops):
+                    if type(op) in COMPARE_SWAPS:
+                        sites.append((stmt.name, idx, "cmp", op_i))
+            elif isinstance(node, ast.BoolOp) and type(node.op) in BOOL_SWAPS:
+                sites.append((stmt.name, idx, "bool", 0))
+    return sites
+
+
+def _apply_ast_mutation(tree: ast.Module, site: tuple[str, int, str, int]) -> tuple[ast.Module, str]:
+    fn_name, node_index, kind, op_index = site
+    cloned = copy.deepcopy(tree)
+    for stmt in cloned.body:
+        if not isinstance(stmt, ast.FunctionDef) or stmt.name != fn_name:
+            continue
+        node = list(ast.walk(stmt))[node_index]
+        if kind == "cmp" and isinstance(node, ast.Compare):
+            old_op = node.ops[op_index]
+            new_op = COMPARE_SWAPS[type(old_op)]()
+            node.ops[op_index] = new_op
+            label = f"{fn_name}:L{getattr(node, 'lineno', 0)} {type(old_op).__name__}->{type(new_op).__name__}"
+            return cloned, label
+        if kind == "bool" and isinstance(node, ast.BoolOp):
+            old_op = node.op
+            new_op = BOOL_SWAPS[type(old_op)]()
+            node.op = new_op
+            label = f"{fn_name}:L{getattr(node, 'lineno', 0)} {type(old_op).__name__}->{type(new_op).__name__}"
+            return cloned, label
+    fail(f"mutation site not found: {site}")
+    raise AssertionError("unreachable")
+
+
+def _load_mutation_test_modules() -> tuple[list[object], unittest.TestSuite]:
+    """Load real Python check suites (skipping cargo-test subprocess classes)."""
+    sys.path.insert(0, str(LITURGY))
+    sys.path.insert(0, str(REPO / "tests" / "tdd"))
+    sys.path.insert(0, str(REPO / "tests" / "mbt"))
+    sys.path.insert(0, str(REPO / "tests" / "pbt"))
+    import test_check  # type: ignore[import-not-found]
+    import test_check_edges  # type: ignore[import-not-found]
+    import test_invariants  # type: ignore[import-not-found]
+    import test_walk_and_record  # type: ignore[import-not-found]
+
+    loader = unittest.TestLoader()
+    suite = unittest.TestSuite()
+    suite.addTests(loader.loadTestsFromModule(test_check_edges))
+    suite.addTests(loader.loadTestsFromModule(test_check))
+    suite.addTests(loader.loadTestsFromTestCase(test_walk_and_record.LiturgyWalkModel))
+    suite.addTests(loader.loadTestsFromTestCase(test_invariants.ParseTsvProperties))
+    suite.addTests(loader.loadTestsFromTestCase(test_invariants.RouteProperties))
+    return [test_check_edges, test_check, test_walk_and_record, test_invariants], suite
+
+
+def _run_suite_with_check(modules: list[object], suite: unittest.TestSuite, module_obj: object) -> bool:
+    prev_sys = sys.modules.get("check")
+    prev_refs = [(mod, getattr(mod, "check")) for mod in modules]
+    sys.modules["check"] = module_obj  # type: ignore[assignment]
+    for mod in modules:
+        setattr(mod, "check", module_obj)
     try:
-        module.parse_tsv("id\tharness\nskill\t\n", ["id", "harness"])
-        empty_cell_killed = True
-    except ValueError as exc:
-        empty_cell_killed = "empty cell" not in str(exc)
-    retry_findings = module.validate_decision(
-        {
-            "kind": "liturgy-route",
-            "host": "laptop-1",
-            "intent": "layered verification",
-            "forest": "product",
-            "entry": "liturgy-workflow",
-            "walk": ["liturgy-workflow"],
-            "summit": "ok",
-            "retries": 3,
-            "index_hash": "ab" * 32,
-        }
-    )
-    retry_killed = not any(item.startswith("bad-retries:") for item in retry_findings)
-    host_findings = module.validate_decision(
-        {
-            "kind": "liturgy-route",
-            "host": "box",
-            "intent": "layered verification",
-            "forest": "product",
-            "entry": "liturgy-workflow",
-            "walk": ["liturgy-workflow"],
-            "summit": "ok",
-            "retries": 0,
-            "index_hash": "ab" * 32,
-        }
-    )
-    host_killed = not any(item.startswith("bad-host:") for item in host_findings)
-    return empty_cell_killed or retry_killed or host_killed
+        result = unittest.TextTestRunner(stream=io.StringIO(), failfast=True).run(suite)
+        return result.wasSuccessful()
+    finally:
+        if prev_sys is None:
+            sys.modules.pop("check", None)
+        else:
+            sys.modules["check"] = prev_sys
+        for mod, old_ref in prev_refs:
+            setattr(mod, "check", old_ref)
 
 
 def cmd_mutate() -> None:
     mutants = shutil.which("cargo-mutants")
     if mutants:
-        print("cargo-mutants is installed; Python checker mutation still runs as the required kill proof")
+        print("cargo-mutants is installed; Python AST mutation still runs as the required kill proof")
     source = CHECK.read_text(encoding="utf-8")
-    replacements = [
-        (
-            '        if any(cell == "" for cell in cells):\n            raise ValueError(f"line {index} has an empty cell")',
-            "        if False:\n            raise ValueError(f\"line {index} has an empty cell\")",
-        ),
-        (
-            'if not isinstance(record["retries"], int) or not 0 <= record["retries"] <= 2:',
-            'if not isinstance(record["retries"], int) or not 0 <= record["retries"] <= 99:',
-        ),
-        (
-            'HOST_ALIAS = ("laptop-1", "laptop-2", "mac-mini")',
-            'HOST_ALIAS = ("laptop-1", "laptop-2", "mac-mini", "box")',
-        ),
-    ]
-    killed = 0
+    tree = ast.parse(source)
+    sites = _collect_mutation_sites(tree)
+    if len(sites) < 10:
+        fail(f"mutation produced too few sites: {len(sites)} (expected >= 10)")
+
+    test_modules, _ = _load_mutation_test_modules()
+
+    def build_suite():
+        loader = unittest.TestLoader()
+        suite = unittest.TestSuite()
+        for mod in test_modules:
+            if mod.__name__ in ("test_check_edges", "test_check"):
+                suite.addTests(loader.loadTestsFromModule(mod))
+            elif mod.__name__ == "test_walk_and_record":
+                suite.addTests(loader.loadTestsFromTestCase(mod.LiturgyWalkModel))
+            elif mod.__name__ == "test_invariants":
+                suite.addTests(loader.loadTestsFromTestCase(mod.ParseTsvProperties))
+                suite.addTests(loader.loadTestsFromTestCase(mod.RouteProperties))
+        return suite
+
     with tempfile.TemporaryDirectory() as tmp:
-        work = Path(tmp) / "check.py"
-        for old, new in replacements:
-            if old not in source:
-                fail(f"mutation anchor missing: {old}")
-            mutated = source.replace(old, new, 1)
-            if mutated == source:
-                fail("mutation produced no change")
-            work.write_text(mutated, encoding="utf-8")
-            module = load_check(work)
-            if not mutant_killed(module):
-                fail(f"mutant survived: {old.splitlines()[0]}")
-            killed += 1
-            print(f"killed mutant: {old.splitlines()[0]}")
-    if killed != len(replacements):
-        fail("mutation kill count mismatch")
-    print(f"mutation killed {killed} mutants")
+        tmp_lw = Path(tmp) / "liturgy-workflow"
+        shutil.copytree(
+            LITURGY,
+            tmp_lw,
+            ignore=shutil.ignore_patterns("__pycache__", "*.bak"),
+        )
+        work = tmp_lw / "check.py"
+
+        # Baseline must pass before mutating.
+        base_mod = load_module_from("check_baseline", work)
+        if not _run_suite_with_check(test_modules, build_suite(), base_mod):
+            fail("mutation baseline failed before injecting mutants")
+
+        killed = 0
+        survivors: list[str] = []
+        for index, site in enumerate(sites):
+            mutated_tree, label = _apply_ast_mutation(tree, site)
+            work.write_text(ast.unparse(mutated_tree) + "\n", encoding="utf-8")
+            mutated_mod = load_module_from(f"check_mutant_{index}", work)
+            passed = _run_suite_with_check(test_modules, build_suite(), mutated_mod)
+            if passed:
+                survivors.append(label)
+            else:
+                killed += 1
+
+    print(f"mutation generated {len(sites)} killed {killed} survived {len(survivors)}")
+    if survivors:
+        for label in survivors:
+            print(f"survivor: {label}", file=sys.stderr)
+        fail(f"mutation failed: {len(survivors)} surviving mutant(s)")
 
 
 def parse_invariant_ids(text: str) -> list[str]:
@@ -242,6 +324,44 @@ def parse_invariant_ids(text: str) -> list[str]:
         if item not in ordered:
             ordered.append(item)
     return ordered
+
+
+def _parse_rust_enum_variants(source: str, enum_name: str) -> list[str]:
+    """Extract top-level variant identifiers from a Rust enum using brace depth."""
+    match = re.search(rf"\bpub\s+enum\s+{re.escape(enum_name)}\s*\{{", source)
+    if not match:
+        fail(f"could not locate pub enum {enum_name} in {RECORD_RS}")
+    start = match.end()
+    depth = 1
+    pos = start
+    while pos < len(source) and depth > 0:
+        ch = source[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        pos += 1
+    body = source[start : pos - 1]
+    variants: list[str] = []
+    inner_depth = 0
+    for raw_line in body.splitlines():
+        line = raw_line.split("//", 1)[0].strip()
+        if inner_depth == 0 and line and not line.startswith("#"):
+            vmatch = re.match(r"^([A-Z][A-Za-z0-9_]*)\b", line)
+            if vmatch:
+                variants.append(vmatch.group(1))
+        inner_depth += line.count("{") - line.count("}")
+    return variants
+
+
+class _PassingTestRecorder(unittest.TestResult):
+    def __init__(self) -> None:
+        super().__init__()
+        self.passed_ids: list[str] = []
+
+    def addSuccess(self, test: unittest.TestCase) -> None:
+        super().addSuccess(test)
+        self.passed_ids.append(test.id())
 
 
 def cmd_formal() -> None:
@@ -259,15 +379,30 @@ def cmd_formal() -> None:
     st_rows = [row for row in transitions if row[0].startswith("ST-")]
     if not st_rows:
         fail("docs/invariants.md has no structured state transitions")
-    print(f"formal invariants {len(ids)} structured transitions {len(st_rows)}")
+
+    sys.path.insert(0, str(LITURGY))
+    import check  # type: ignore[import-not-found]
+
+    tables = check._load_tables(LITURGY)
+    soundness = check.check_graph_soundness(tables)
+    if soundness:
+        fail("formal graph soundness failed: " + ", ".join(soundness))
+    first = json.dumps(check.export_graph(LITURGY), indent=2, sort_keys=True)
+    second = json.dumps(check.export_graph(LITURGY), indent=2, sort_keys=True)
+    if first != second:
+        fail("formal graph export is non-deterministic")
+
+    print(f"formal invariants {len(ids)} structured transitions {len(st_rows)} graph sound deterministic")
     kani = shutil.which("kani") or shutil.which("cargo-kani")
     if kani:
         result = run(["cargo", "test", "--locked", "-p", "evalbench-core", "--test", "kani_gate", "--", "--ignored", "--nocapture"])
         print(result.stdout)
         if result.returncode != 0:
             fail("kani check failed")
+    elif os.environ.get("LITURGY_REQUIRE_KANI") == "1":
+        fail("kani is required (LITURGY_REQUIRE_KANI=1) but not installed")
     else:
-        print("kani not installed; invariant table structure is the formal check")
+        print("kani not installed; invariant table and graph soundness are the formal check")
 
 
 def cmd_drift() -> None:
@@ -277,23 +412,44 @@ def cmd_drift() -> None:
     ids = parse_invariant_ids(text)
     if not ids:
         fail("no invariant IDs to drift-check")
-    haystack = []
+
+    # Direction 1: every declared INV-/ST- ID must match a passing test method in tests/mbt or tests/pbt.
+    loader = unittest.TestLoader()
+    suite = unittest.TestSuite()
     for folder in (REPO / "tests" / "mbt", REPO / "tests" / "pbt"):
         if not folder.is_dir():
             fail(f"missing {folder}")
-        for path in folder.rglob("*"):
-            if path.is_file() and path.suffix in {".py", ".md", ".txt"}:
-                haystack.append(path.read_text(encoding="utf-8"))
-    blob = "\n".join(haystack)
-    missing = [item for item in ids if item not in blob]
+        sys.path.insert(0, str(folder))
+        suite.addTests(loader.discover(str(folder), pattern="test_*.py", top_level_dir=str(folder)))
+    recorder = _PassingTestRecorder()
+    suite.run(recorder)
+    if not recorder.wasSuccessful():
+        fail(f"drift: tests/mbt or tests/pbt failed ({len(recorder.failures)} failures, {len(recorder.errors)} errors)")
+    passed_blob = "\n".join(recorder.passed_ids).lower()
+    missing = [item for item in ids if item.lower().replace("-", "_") not in passed_blob]
     if missing:
-        fail("drift: IDs missing from tests/mbt or tests/pbt: " + ", ".join(missing))
-    print(f"drift checked {len(ids)} IDs")
+        fail("drift: IDs missing from passing tests/mbt or tests/pbt methods: " + ", ".join(missing))
+
+    # Direction 2: code enums and walk states must be declared in docs/invariants.md.
+    record_src = RECORD_RS.read_text(encoding="utf-8")
+    reverse_missing: list[str] = []
+    for enum_name in ("Status", "EventKind"):
+        for variant in _parse_rust_enum_variants(record_src, enum_name):
+            if variant not in text:
+                reverse_missing.append(f"{enum_name}::{variant}")
+    schema = json.loads((LITURGY / "rules" / "schema.json").read_text(encoding="utf-8"))
+    for state in schema.get("walk", {}).get("states", []):
+        if state not in text:
+            reverse_missing.append(f"walk.{state}")
+    if reverse_missing:
+        fail("reverse-drift: code symbols missing from docs/invariants.md: " + ", ".join(reverse_missing))
+
+    print(f"drift checked {len(ids)} IDs across {len(recorder.passed_ids)} passing tests (bidirectional ok)")
 
 
 def cmd_rc() -> None:
     sys.path.insert(0, str(LITURGY))
-    import check
+    import check  # type: ignore[import-not-found]
 
     cases = []
 
@@ -364,6 +520,48 @@ def cmd_rc() -> None:
     if refresh.returncode == 0:
         fail("RC refresh of reference folder succeeded")
     cases.append("reference-refresh")
+
+    # Tampered overlay.json SHA-256 must fail.
+    with tempfile.TemporaryDirectory() as tmp:
+        skill = Path(tmp) / "liturgy-workflow"
+        ov = skill / "overlays" / "demo"
+        ov.mkdir(parents=True)
+        (ov / "a.md").write_text("tampered\n", encoding="utf-8")
+        (ov / "overlay.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": check.OVERLAY_SCHEMA,
+                    "overlay": "demo",
+                    "repo": "org/demo",
+                    "commit": "a" * 40,
+                    "files": {"a.md": {"upstream": "docs/a.md", "sha256": "0" * 64}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        ov_findings = check.overlay_manifest_findings(skill)
+        if not any(item.startswith("bad-hash:") for item in ov_findings):
+            fail("RC tampered overlay manifest was not caught")
+    cases.append("overlay-tamper")
+
+    # Unknown ablate target must raise ValueError.
+    tables = check._load_tables(LITURGY)
+    expect_error("ablate-unknown", lambda: check.ablate_tables(tables, drop_entry="no such entry"))
+
+    # Graph soundness must catch a cycle and a dead end.
+    cyclic = {
+        "forests": [{"forest": "f", "entry_skill": "a", "status": "active"}],
+        "next": [
+            {"from_skill": "a", "condition": "go", "to_skill": "b", "status": "active"},
+            {"from_skill": "b", "condition": "back", "to_skill": "a", "status": "active"},
+        ],
+    }
+    cycle_findings = check.check_graph_soundness(cyclic)
+    if not any(item.startswith("cycle:") for item in cycle_findings) or not any(
+        item.startswith("dead-end:") for item in cycle_findings
+    ):
+        fail("RC graph soundness failed to catch cycle and dead-end")
+    cases.append("graph-cycle-dead-end")
 
     print("RC cases passed: " + ", ".join(cases))
 

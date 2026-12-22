@@ -128,6 +128,12 @@ RECORD_FIELDS = [
     "index_hash",
 ]
 HOST_ALIAS = ("laptop-1", "laptop-2", "mac-mini")
+SKILL_TOP_DIRS = ("overlays", "references")
+SKILL_SKIP_NAMES = {"__pycache__"}
+OVERLAY_SCHEMA = "liturgy-overlay.v1"
+GRAPH_SCHEMA = "graph-export.v1"
+ABLATION_SCHEMA = "liturgy-ablation.v1"
+COMMIT_TEXT = re.compile(r"^[0-9a-f]{40}$")
 
 
 def parse_tsv(text, columns):
@@ -651,6 +657,342 @@ def _hash_file(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _skill_tree_files(skill_dir):
+    skill_dir = Path(skill_dir)
+    files = []
+    if not skill_dir.is_dir():
+        return files
+    for path in skill_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        if any(part in SKILL_SKIP_NAMES or part.endswith(".bak") for part in path.parts):
+            continue
+        files.append(path)
+    files.sort(key=lambda item: item.relative_to(skill_dir).as_posix())
+    return files
+
+
+def skill_tree_hash(skill_dir):
+    skill_dir = Path(skill_dir)
+    digest = hashlib.sha256()
+    for path in _skill_tree_files(skill_dir):
+        rel = path.relative_to(skill_dir).as_posix()
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def skill_tree_findings(skill_dir):
+    skill_dir = Path(skill_dir)
+    findings = []
+    if not skill_dir.is_dir():
+        return [f"missing-file: {skill_dir.as_posix()}"]
+    if not (skill_dir / "SKILL.md").is_file():
+        findings.append(f"missing-file: {(skill_dir / 'SKILL.md').as_posix()}")
+    for child in sorted(skill_dir.iterdir(), key=lambda item: item.name):
+        if child.name in SKILL_SKIP_NAMES or child.name.endswith(".bak"):
+            continue
+        if child.is_file():
+            if child.name != "SKILL.md":
+                findings.append(f"unknown-skill-file: {child.name}")
+            continue
+        if child.is_dir() and child.name not in SKILL_TOP_DIRS:
+            findings.append(f"unknown-skill-dir: {child.name}")
+    return findings
+
+
+def _overlay_path_bad(name):
+    return not name or "/" in name or ".." in name.split("/")
+
+
+def _validate_overlay_file(overlay_dir, name, spec):
+    if _overlay_path_bad(name):
+        return [f"bad-overlay: path {name}"]
+    if not isinstance(spec, dict):
+        return [f"bad-overlay: file spec {name}"]
+    target = overlay_dir / name
+    if not target.is_file():
+        return [f"missing-file: {overlay_dir.name}/{name}"]
+    expected = str(spec.get("sha256", ""))
+    if not HASH_TEXT.fullmatch(expected):
+        return [f"bad-overlay: sha256 {name}"]
+    if _hash_file(target) != expected:
+        return [f"bad-hash: overlay {overlay_dir.name}/{name}"]
+    return []
+
+
+def _validate_overlay_manifest(manifest_path):
+    data = _json_object(manifest_path)
+    label = manifest_path.parent.name
+    if data is None:
+        return [f"bad-overlay: invalid json {label}"]
+    findings = []
+    if data.get("schema_version") != OVERLAY_SCHEMA:
+        findings.append(f"bad-overlay: schema {label}")
+    if not str(data.get("repo", "")).strip():
+        findings.append(f"bad-overlay: repo {label}")
+    if not COMMIT_TEXT.fullmatch(str(data.get("commit", ""))):
+        findings.append(f"bad-overlay: commit {label}")
+    files = data.get("files")
+    if not isinstance(files, dict) or not files:
+        findings.append(f"bad-overlay: files {label}")
+        return findings
+    for name, spec in sorted(files.items()):
+        findings.extend(_validate_overlay_file(manifest_path.parent, name, spec))
+    return findings
+
+
+def overlay_manifest_findings(skill_dir):
+    overlays_dir = Path(skill_dir) / "overlays"
+    if not overlays_dir.is_dir():
+        return []
+    findings = []
+    for manifest in sorted(overlays_dir.glob("*/overlay.json")):
+        findings.extend(_validate_overlay_manifest(manifest))
+    return findings
+
+
+def _upstream_scripts_match(local_file, upstream_file):
+    local_data = _json_object(local_file)
+    upstream_data = _json_object(upstream_file)
+    if local_data is None or upstream_data is None:
+        return False
+    expected = local_data.get("scripts", {})
+    actual = {
+        key: value
+        for key, value in upstream_data.get("scripts", {}).items()
+        if str(key).startswith("liturgy:")
+    }
+    return expected == actual
+
+
+def _check_upstream_file(overlay_dir, against_dir, name, spec):
+    upstream = str(spec.get("upstream", ""))
+    if not upstream:
+        return []
+    local_file = overlay_dir / name
+    if "#" in upstream:
+        rel, _, frag = upstream.partition("#")
+        if frag != "scripts.liturgy:*":
+            return []
+        target = Path(against_dir) / rel
+        if not target.is_file() or not _upstream_scripts_match(local_file, target):
+            return [f"drift-overlay: {name}"]
+        return []
+    target = Path(against_dir) / upstream
+    if not target.is_file() or _hash_file(target) != _hash_file(local_file):
+        return [f"drift-overlay: {name}"]
+    return []
+
+
+def verify_overlay(data_root, overlay_name, against_dir=None):
+    data_root = Path(data_root)
+    skill_dir = data_root / "reference" / "skills" / "liturgy-workflow"
+    overlay_dir = skill_dir / "overlays" / overlay_name
+    manifest = overlay_dir / "overlay.json"
+    if not manifest.is_file():
+        return [f"missing-file: overlays/{overlay_name}/overlay.json"]
+    findings = overlay_manifest_findings(skill_dir)
+    if against_dir is None or findings:
+        return findings
+    data = _json_object(manifest) or {}
+    for name, spec in sorted(data.get("files", {}).items()):
+        findings.extend(_check_upstream_file(overlay_dir, against_dir, name, spec))
+    return findings
+
+
+def _next_adj(next_rows):
+    adj = {}
+    for row in _active(next_rows):
+        adj.setdefault(row["from_skill"], []).append(row["to_skill"])
+    for key in adj:
+        adj[key].sort()
+    return adj
+
+
+def _has_cycle_from(start, adj):
+    visiting = set()
+    visited = set()
+
+    def dfs(node):
+        if node in visiting:
+            return True
+        if node in visited or node == "stop":
+            return False
+        visiting.add(node)
+        for nxt in adj.get(node, ()):
+            if dfs(nxt):
+                return True
+        visiting.remove(node)
+        visited.add(node)
+        return False
+
+    return dfs(start)
+
+
+def _reaches_stop(start, adj):
+    queue = [start]
+    seen = set()
+    while queue:
+        node = queue.pop(0)
+        if node == "stop":
+            return True
+        if node in seen:
+            continue
+        seen.add(node)
+        queue.extend(adj.get(node, ()))
+    return False
+
+
+def _reachable_from(starts, adj):
+    seen = set()
+    queue = list(starts)
+    while queue:
+        node = queue.pop(0)
+        if node == "stop" or node in seen:
+            continue
+        seen.add(node)
+        queue.extend(adj.get(node, ()))
+    return seen
+
+
+def check_graph_soundness(tables):
+    adj = _next_adj(tables.get("next", []))
+    entries = sorted({row["entry_skill"] for row in _active(tables.get("forests", []))})
+    findings = []
+    for node in sorted(adj):
+        if _has_cycle_from(node, adj):
+            findings.append(f"cycle: {node}")
+    for entry in entries:
+        if not _reaches_stop(entry, adj):
+            findings.append(f"dead-end: {entry}")
+    reachable = _reachable_from(entries, adj)
+    for node in sorted(adj):
+        if node not in reachable:
+            findings.append(f"unreachable-skill: {node}")
+    return findings
+
+
+def export_graph(data_root):
+    root = Path(data_root)
+    schema = json.loads((root / "rules" / "schema.json").read_text(encoding="utf-8"))
+    tables = _load_tables(root)
+    stored = (root / "index" / "index_hash").read_text(encoding="utf-8").strip()
+    forests = sorted(
+        [
+            {
+                "forest": row["forest"],
+                "entry_skill": row["entry_skill"],
+                "summit_proof": row["summit_proof"],
+            }
+            for row in _active(tables["forests"])
+        ],
+        key=lambda item: item["forest"],
+    )
+    entries = sorted(
+        [
+            {
+                "intent_pattern": row["intent_pattern"],
+                "forest": row["forest"],
+                "entry_skill": row["entry_skill"],
+            }
+            for row in _active(tables["entries"])
+        ],
+        key=lambda item: item["intent_pattern"],
+    )
+    guards = sorted(
+        [
+            {"skill": row["skill"], "precondition": row["precondition"]}
+            for row in _active(tables["guards"])
+        ],
+        key=lambda item: (item["skill"], item["precondition"]),
+    )
+    transitions = sorted(
+        [
+            {"from": row["from_skill"], "condition": row["condition"], "to": row["to_skill"]}
+            for row in _active(tables["next"])
+        ],
+        key=lambda item: (item["from"], item["condition"], item["to"]),
+    )
+    return {
+        "schema_version": GRAPH_SCHEMA,
+        "id": "liturgy-workflow",
+        "index_hash": stored,
+        "walk_states": list(schema["walk"]["states"]),
+        "retry_limit": schema["walk"]["retry_limit"],
+        "forests": forests,
+        "entries": entries,
+        "guards": guards,
+        "transitions": transitions,
+    }
+
+
+def _section_diff(before_items, after_items):
+    old_map = {json.dumps(item, sort_keys=True): item for item in before_items}
+    new_map = {json.dumps(item, sort_keys=True): item for item in after_items}
+    added = [new_map[key] for key in sorted(set(new_map) - set(old_map))]
+    removed = [old_map[key] for key in sorted(set(old_map) - set(new_map))]
+    return {"added": added, "removed": removed}
+
+
+def diff_graph(before, after):
+    sections = {}
+    changed = False
+    for name in ("entries", "guards", "transitions"):
+        delta = _section_diff(before.get(name, []), after.get(name, []))
+        sections[name] = delta
+        if delta["added"] or delta["removed"]:
+            changed = True
+    return {"changed": changed, **sections}
+
+
+def _copy_tables(tables):
+    return {name: [dict(row) for row in rows] for name, rows in tables.items()}
+
+
+def ablate_tables(tables, drop_entry=None, drop_edge=None, drop_forest=None):
+    copied = _copy_tables(tables)
+    if drop_entry is not None:
+        kept = [
+            row
+            for row in copied["entries"]
+            if not (row.get("status", "active") == "active" and row["intent_pattern"] == drop_entry)
+        ]
+        if len(kept) == len(copied["entries"]):
+            raise ValueError("ablate target not found")
+        copied["entries"] = kept
+        return copied
+    if drop_edge is not None:
+        from_skill, _, condition = drop_edge.partition(":")
+        kept = [
+            row
+            for row in copied["next"]
+            if not (
+                row.get("status", "active") == "active"
+                and row["from_skill"] == from_skill
+                and row["condition"] == condition
+            )
+        ]
+        if len(kept) == len(copied["next"]):
+            raise ValueError("ablate target not found")
+        copied["next"] = kept
+        return copied
+    if drop_forest is not None:
+        kept = [
+            row
+            for row in copied["forests"]
+            if not (row.get("status", "active") == "active" and row["forest"] == drop_forest)
+        ]
+        if len(kept) == len(copied["forests"]):
+            raise ValueError("ablate target not found")
+        copied["forests"] = kept
+        copied["entries"] = [row for row in copied["entries"] if row["forest"] != drop_forest]
+        return copied
+    raise ValueError("ablate target not found")
+
+
 def routing_index_hash(root):
     root = Path(root)
     digest = hashlib.sha256()
@@ -722,7 +1064,10 @@ def validate_root(root):
         if not path.is_file():
             findings.append(f"missing-file: {row['path']}")
             continue
-        if _hash_file(path) != row["content_hash"]:
+        skill_dir = path.parent
+        findings.extend(skill_tree_findings(skill_dir))
+        findings.extend(overlay_manifest_findings(skill_dir))
+        if skill_tree_hash(skill_dir) != row["content_hash"]:
             findings.append(f"bad-hash: {row['id']}")
     findings.extend(_validate_extra(root, schema))
     findings.extend(index_hash_findings(root))
@@ -1474,6 +1819,108 @@ def run_refresh(argv):
     return 0
 
 
+def run_verify_overlay(argv):
+    parser = argparse.ArgumentParser(prog="python3 check.py verify-overlay")
+    parser.add_argument("--overlay", default="visualizer")
+    parser.add_argument("--against")
+    parser.add_argument("--data")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    data = Path(args.data) if args.data else Path(__file__).resolve().parent
+    findings = verify_overlay(data, args.overlay, args.against)
+    for item in findings:
+        print(item)
+    if findings:
+        print(f"findings {len(findings)}")
+        return 1
+    print("overlay ok")
+    return 0
+
+
+def run_export_graph(argv):
+    parser = argparse.ArgumentParser(prog="python3 check.py export-graph")
+    parser.add_argument("--data")
+    parser.add_argument("--out")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    data = Path(args.data) if args.data else Path(__file__).resolve().parent
+    findings = validate_root(data)
+    if not findings:
+        findings = check_graph_soundness(_load_tables(data))
+    if findings:
+        for item in findings:
+            print(item)
+        print(f"findings {len(findings)}")
+        return 1
+    payload = json.dumps(export_graph(data), indent=2, sort_keys=True) + "\n"
+    if args.out:
+        out_path = Path(args.out)
+        if _under_reference(data, out_path) or str(args.out).startswith("reference/"):
+            print("reference is read-only", file=sys.stderr)
+            return 1
+        out_path.write_text(payload, encoding="utf-8")
+        return 0
+    sys.stdout.write(payload)
+    return 0
+
+
+def _ablate_target_label(args):
+    if args.drop_entry is not None:
+        return f"entry:{args.drop_entry}"
+    if args.drop_edge is not None:
+        return f"edge:{args.drop_edge}"
+    return f"forest:{args.drop_forest}"
+
+
+def run_ablate(argv):
+    parser = argparse.ArgumentParser(prog="python3 check.py ablate")
+    parser.add_argument("--intent", required=True)
+    parser.add_argument("--host", choices=HOST_ALIAS, default="laptop-1")
+    parser.add_argument("--data")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--drop-entry")
+    group.add_argument("--drop-edge")
+    group.add_argument("--drop-forest")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    data = Path(args.data) if args.data else Path(__file__).resolve().parent
+    findings = validate_root(data)
+    if findings:
+        for item in findings:
+            print(item)
+        print(f"findings {len(findings)}")
+        return 1
+    tables = _load_tables(data)
+    stored = (data / "index" / "index_hash").read_text(encoding="utf-8").strip()
+    schema = json.loads((data / "rules" / "schema.json").read_text(encoding="utf-8"))
+    base_rec, base_how = route_intent(tables, args.intent, stored, args.host)
+    try:
+        ablated = ablate_tables(tables, args.drop_entry, args.drop_edge, args.drop_forest)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    abl_findings = validate_tables(schema, ablated) + check_graph_soundness(ablated)
+    abl_rec, abl_how = route_intent(ablated, args.intent, stored, args.host)
+    delta = "changed" if (base_how, base_rec) != (abl_how, abl_rec) else "unchanged"
+    report = {
+        "schema_version": ABLATION_SCHEMA,
+        "intent": args.intent,
+        "target": _ablate_target_label(args),
+        "baseline": {"how": base_how, "record": base_rec},
+        "ablated": {"how": abl_how, "record": abl_rec},
+        "delta": delta,
+        "ablated_findings": abl_findings,
+    }
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if not args:
@@ -1482,8 +1929,15 @@ def main(argv=None):
         return run_refresh(args[1:])
     if args[0] == "route":
         return run_route(args[1:])
+    if args[0] == "export-graph":
+        return run_export_graph(args[1:])
+    if args[0] == "verify-overlay":
+        return run_verify_overlay(args[1:])
+    if args[0] == "ablate":
+        return run_ablate(args[1:])
     print(
-        "usage: python3 check.py [refresh --root <skills root> | route --intent <text>]",
+        "usage: python3 check.py [refresh --root <skills root> | route --intent <text> | "
+        "export-graph | verify-overlay | ablate]",
         file=sys.stderr,
     )
     return 2

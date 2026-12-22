@@ -29,6 +29,11 @@ Each ID must appear in `tests/mbt/` or `tests/pbt/`.
 | INV-019 | Complete by the claiming agent sets status Done. | `crates/ensembly-kernel/src/agent.rs` |
 | INV-020 | Complete refuses a task claimed by a different agent. | `crates/ensembly-kernel/src/agent.rs` |
 | INV-021 | `claim_next` returns NoWork when no open digital HOOTL task is on the critical path. | `crates/ensembly-kernel/src/agent.rs` |
+| INV-022 | `skill_tree_hash` covers `SKILL.md`, `references/`, and `overlays/` deterministically. | `liturgy-workflow/check.py` |
+| INV-023 | `skill_tree_findings` rejects unknown top-level skill files or subdirectories. | `liturgy-workflow/check.py` |
+| INV-024 | `export_graph` is byte-deterministic and `check_graph_soundness` rejects cycles, dead ends, and unreachable edges. | `liturgy-workflow/check.py` |
+| INV-025 | `ablate_tables` runs read-only in memory and `run_ablate` reports route delta (`changed` or `unchanged`). | `liturgy-workflow/check.py` |
+| INV-026 | `overlay_manifest_findings` rejects missing mirrored files and SHA-256 mismatches in `overlays/*/overlay.json`. | `liturgy-workflow/check.py` |
 
 ## State-transition table
 

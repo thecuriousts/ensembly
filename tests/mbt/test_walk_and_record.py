@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -229,6 +230,60 @@ class AgentClaimCompleteModel(unittest.TestCase):
     def test_st_014_claimed_complete_moves_to_done(self):
         self.assertIn("node.status != TaskStatus::Claimed", self.src)
         self.assertIn("node.status = TaskStatus::Done;", self.src)
+
+
+class PortableSkillAndGraphModel(unittest.TestCase):
+    def test_inv_022_skill_tree_hash_covers_nested_files(self):
+        skill = LITURGY / "reference" / "skills" / "liturgy-workflow"
+        first = check.skill_tree_hash(skill)
+        second = check.skill_tree_hash(skill)
+        self.assertEqual(first, second)
+        self.assertEqual(len(first), 64)
+        rows = check.parse_tsv(
+            (LITURGY / "index" / "skills.tsv").read_text(encoding="utf-8"),
+            check.TABLES["skills"]["columns"],
+        )
+        row = next(item for item in rows if item["id"] == "liturgy-workflow")
+        self.assertEqual(row["content_hash"], first)
+
+    def test_inv_023_skill_tree_findings_rejects_unknown_top_level_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = Path(tmp) / "liturgy-workflow"
+            skill.mkdir()
+            (skill / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+            (skill / "extra.txt").write_text("no\n", encoding="utf-8")
+            (skill / "scripts").mkdir()
+            findings = check.skill_tree_findings(skill)
+            self.assertIn("unknown-skill-file: extra.txt", findings)
+            self.assertIn("unknown-skill-dir: scripts", findings)
+
+    def test_inv_024_export_graph_is_deterministic_and_sound(self):
+        tables = load_tables()
+        self.assertEqual(check.check_graph_soundness(tables), [])
+        first = json.dumps(check.export_graph(LITURGY), indent=2, sort_keys=True)
+        second = json.dumps(check.export_graph(LITURGY), indent=2, sort_keys=True)
+        self.assertEqual(first, second)
+        cyclic = {
+            "forests": [{"forest": "f", "entry_skill": "x", "status": "active"}],
+            "next": [{"from_skill": "x", "condition": "loop", "to_skill": "x", "status": "active"}],
+        }
+        findings = check.check_graph_soundness(cyclic)
+        self.assertTrue(any(item.startswith("cycle:") for item in findings))
+        self.assertTrue(any(item.startswith("dead-end:") for item in findings))
+
+    def test_inv_026_overlay_manifest_validates_and_catches_tamper(self):
+        skill = LITURGY / "reference" / "skills" / "liturgy-workflow"
+        self.assertEqual(check.overlay_manifest_findings(skill), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_skill = Path(tmp) / "liturgy-workflow"
+            ov = copy_skill / "overlays" / "visualizer"
+            ov.mkdir(parents=True)
+            manifest = (skill / "overlays" / "visualizer" / "overlay.json").read_text(encoding="utf-8")
+            (ov / "overlay.json").write_text(manifest, encoding="utf-8")
+            (ov / "invariants.md").write_text("tampered\n", encoding="utf-8")
+            findings = check.overlay_manifest_findings(copy_skill)
+            self.assertTrue(any(item.startswith("bad-hash:") for item in findings))
+            self.assertTrue(any(item.startswith("missing-file:") for item in findings))
 
 
 if __name__ == "__main__":

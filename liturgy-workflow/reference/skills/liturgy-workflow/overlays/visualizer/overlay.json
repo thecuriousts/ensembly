@@ -1,0 +1,20 @@
+{
+  "schema_version": "liturgy-overlay.v1",
+  "overlay": "visualizer",
+  "repo": "p10ns11y/visualizer",
+  "commit": "8396a81f0030078b6bbc4c245526c68a817fef16",
+  "files": {
+    "liturgy-guard-placement.md": {
+      "upstream": "docs/liturgy-guard-placement.md",
+      "sha256": "45f57aae7cb23a0eb26941d915c3a4a7993999d0b13ff7ef4a79d0b7ea0866f6"
+    },
+    "invariants.md": {
+      "upstream": "docs/invariants.md",
+      "sha256": "326a91a42988ce99af63590828ca4d09c01f6f24eca15212c4edb81f7251ca5c"
+    },
+    "liturgy-scripts.json": {
+      "upstream": "package.json#scripts.liturgy:*",
+      "sha256": "6c712b0ab299af27707935072b419103c6ec559ea21ecf4c602389a38d2e7597"
+    }
+  }
+}

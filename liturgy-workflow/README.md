@@ -26,7 +26,8 @@ An installed copy and a pinned repo copy can both be in the index. Different con
 | `index/index_hash` | Hash of the route tables and the skill index. The checker compares it in process |
 | `prompts/refresh.prompt.md` | Optional steps that discover roots, select skills, and port a script |
 | `ported/` | A copied script and its test. The installed skill stays in place |
-| `reference/skills/` | Default skill files. The shipped default is `liturgy-workflow`. Read them. Do not write them during refresh. |
+| `DESIGN.md` | Design note for the skill-routing machine. Validation Phase links point at the portable skill tree |
+| `reference/skills/` | Default skill files. The shipped default is `liturgy-workflow`, with `references/` and `overlays/`. Read them. Do not write them during refresh. |
 | `MERGE-PATH.md` | How this router meets the flow stack |
 | `check.py` | Checks the tables. `refresh` writes the index, the selection, and a port |
 
@@ -79,3 +80,15 @@ python3 -m unittest discover -s ported -p 'test_*.py'
 ```bash
 python3 check.py refresh --root cursor-user=<user skills> --root cursor-plugin-cache=<plugin cache>
 ```
+
+## Graph, Overlay, and Ablation
+
+```bash
+python3 check.py export-graph [--out <path>]
+python3 check.py verify-overlay --overlay visualizer [--against <repo-dir>]
+python3 check.py ablate --intent "layered verification" --drop-entry "layered verification"
+```
+
+- `export-graph` validates the tables and graph soundness (no cycles, no dead ends, no unreachable edges), then prints byte-stable `graph-export.v1` JSON.
+- `verify-overlay` checks `overlays/*/overlay.json` (`liturgy-overlay.v1`) SHA-256 digests and optionally diffs mirrored files against a local checkout.
+- `ablate` runs read-only in-memory routing with one entry, edge, or forest removed and prints `liturgy-ablation.v1` JSON showing `changed` or `unchanged`.
