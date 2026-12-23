@@ -395,3 +395,37 @@ Essay: [Archive is not memory](https://captain.kingsparrow.space/articles/memory
 
 **Trust model:** Any local process that can open the operator's JSONL can write it. The kernel bridge encodes the architectural rule that pulse/ops paths go through `KernelWriter`, not a secrecy guarantee. Third-party crates must not enable `kernel-bridge` by default; in-tree `ensembly-kernel` enables it only with `opportunity-finder`.
 
+## P2P, SHA-256 manifest, and root-hash anchor pattern (2026-12-23)
+
+**Verdict:** Record the approved issue `#135` decision for self-hosted models and `T3` encrypted backup packs. Docs only; no build is authorized yet. Transport work stays gated behind `#104`, green local restore tests, and choosing the off-device backup location. KSP id: `KSP-TBD` (Linear over free issue limit). Approved 23 Dec 2026, 14:43 CET.
+
+**Context:** Issue `#135` cited `docs/DECISIONS.md` lines `L187–L207`, `L199`, and `L206`. On current `master` those sections sit at `L185–L193` (`T0–T4` data plane), `L195–L197` (threat model and `malware-as-user` limit), and `L199–L204` (Polyglot/P2P/web3 table). `L204` welcomes encrypted backup packs, optional Shamir shards, and P2P sealed off-site after local backup is green, and refuses on-chain life plaintext, multi-master CRDT day-0, and web3 as product personality.
+
+Existing crates already verify before load/unpack: `crates/ensembly-localmodel/src/manifest.rs` (40-char lowercase hex `revision`, official `repo`, SHA-256, header/JSON checks, `AuditedException`) and `crates/ensembly-bundle/` (`ensembly-portable-bundle-v1` + `*.parts.json`, no extra files, deterministic GNU tar split/join with `total_sha256`). Open bug `#104` currently breaks `bundle restore` path check (`crates/ensembly-bundle/src/path_safety.rs:135`) and `scripts/stranger-test.sh` on `mac-mini` (`/var` symlink).
+
+### 1. Shared signed SHA-256 manifest (`T3` backups and `ensembly-localmodel`)
+
+| Adopt | Defer | Refuse |
+|-------|-------|--------|
+| Keep both schemas separate with verify-first discipline, and wrap future `T3` encrypted packs with a ciphertext-only outer manifest (`encryption_scheme`, `ciphertext_sha256`, `bytes`, `created_at` — zero plaintext filenames/source metadata) | Manifest signing until the off-device backup target and key-recovery story are settled | Merging `ensembly-localmodel` and `ensembly-bundle` into one union schema (different invariants; avoids inventing a third format, matching Canonical pulse pack 2026-11-13) |
+
+### 2. Runner binary hash pinning (`llama-server` / `onnxruntime`)
+
+| Adopt | Defer | Refuse |
+|-------|-------|--------|
+| Future platform-keyed extension to `ensembly-localmodel` (no build yet): entries keyed by host alias + OS/arch (`linux-x86_64`, `mac-mini`/`darwin-arm64`) pinning `{ name, version, source_url, archive_sha256, bin_sha256 }`, plus `requirements.lock.txt` SHA-256 for in-process Python runtimes. Fail closed when declared; keep `default-features` clean and localhost-only. Closes the partial `llama.cpp` tarball digest gap (`9dfd0678...e9b`) | — | — |
+
+### 3. Private/tailnet P2P transport for `T3` replicas
+
+| Adopt | Defer | Refuse |
+|-------|-------|--------|
+| Tailnet-only Syncthing as default candidate (global discovery and public relays disabled). Strict ordering: `T2` encrypt → `T3` pack + ciphertext-only manifest → tailnet transport → verify SHA-256 → decrypt/restore. Re-evaluate Iroh only if direct in-binary Rust peer sync is later needed | Build until `#104` is fixed, local backup restore tests are green, and the off-device backup location is chosen | Public DHT BitTorrent v2 and IPFS for personal backups |
+
+### 4. Optional 32-byte root-hash anchoring (OpenTimestamps / Rekor)
+
+| Adopt | Defer | Refuse |
+|-------|-------|--------|
+| — | OpenTimestamps (optional salted `.ots` proof only if third-party timestamp proof is needed later for public releases or long-horizon archives) | Rekor for private backups (public permanent log; signer identity metadata exposure) and any on-chain plaintext or weights (per `docs/DECISIONS.md` Polyglot/P2P/web3 table) |
+
+**Threat-model floor:** Hashes, P2P verification, and timestamp anchors prove **byte match to a committed root hash only** — not host integrity (`malware-as-user`), training honesty, or public-swarm metadata privacy.
+
