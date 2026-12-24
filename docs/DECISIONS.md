@@ -487,3 +487,11 @@ Lab / niche candidates (not v1 build):
 
 **Precision notes:** `SLH-DSA-128s` pk is 32 B < `SHRINCS` 48 B for pubkey-only pins. `SHRINCS` stateless fallback 5,825 B > `ML-DSA-65` 5,261 B. Production offline root stays deferred to FIPS 205 `SLH-DSA`. PR `#136` `T3` anchor spec is unchanged.
 
+### Phase 2 extension: live & learned biomarkers (deferred)
+
+- Optional `biomarker_ext` sits only inside `vowit` `T2` ciphertext (`vowit-bio-ext-v1`). Phase 1 requires `null`; `wrap` / `unwrap` fail closed on non-null until PLSI Privacy Guard review.
+- Advisory factor only: never a public trailer, note, outer envelope field, CI log line, KDF input, hard unlock factor, or sole trust factor.
+- Phase 2 inputs are coarse bands/enums for live wearable or fitness-app freshness and an on-device learned baseline. Zero floats, raw series, or diagnoses. Learned models stay local-only, with zero cloud fallback without explicit owner yes.
+- Missing, stale, or drifted readings fail soft (`HOLD` / confidence notes). They do not hard-block commits. Host-side exports remain spoofable software inputs under the `malware-as-user` limit, and GDPR Article 9 review is required before real reads.
+- Deferred behind Phase 1 `crates/vowit` core proof-of-work and PLSI Privacy Guard review. Zero coupling to `ensembly-localmodel` or `ensembly-bundle`. Spec: [vowit/SPEC.md](../vowit/SPEC.md) §11.
+

@@ -38,6 +38,7 @@ This document is the implementation contract for Steward. `vowit/` holds specs, 
 - `Q9` (off-box backup target)
 - Any union schema with `ensembly-localmodel` or `ensembly-bundle`
 - Production `SLH-DSA` offline root (deferred; FIPS 205)
+- Phase 2 live and learned biomarkers (`vowit-bio-ext-v1`; §12). Phase 1 requires `biomarker_ext` to be `null`
 
 **Registry check (24 Dec 2026).** `vowit` returned `404` on `crates.io` and `npm`. `probelabs/vow` is an unrelated tool.
 
@@ -133,6 +134,7 @@ This object never enters public git, trailers, notes, or CI logs.
 | `coarse_region` | string or `null` | Optional coarse region. Weight `0` for KDF, unlock, or trust |
 | `agent_class` | string | `"human"` \| `"plan"` \| `"build"` \| `"review"` \| `"ops"` |
 | `input_ref_sha256` | string | 64 lowercase hex of the task/issue ref. Zero prompt text |
+| `biomarker_ext` | `null` or object | Strictly inside `T2` ciphertext. **Phase 1 rule:** MUST be `null`. `wrap`, `unwrap`, and any v1 path that inspects metadata fail closed on a non-null value until PLSI Privacy Guard reviews real handling of this special-category data. Phase 2 shape is §12. |
 
 Unknown fields are rejected. Missing required fields are rejected.
 
@@ -293,11 +295,11 @@ Print `sign_key_id` and `kem_key_id` to stdout.
 
 ### 6.2 `vowit wrap --meta <json-file> --kem-pub <file> --out <env-file>`
 
-Validates `vowit-meta-v1`, seals to `vowit-t2-env-v1`, writes `<env-file>`, and prints `ciphertext_sha256` as 64 lowercase hex plus a newline.
+Validates `vowit-meta-v1`, seals to `vowit-t2-env-v1`, writes `<env-file>`, and prints `ciphertext_sha256` as 64 lowercase hex plus a newline. In v1, `wrap` rejects a non-null `biomarker_ext` and exits non-zero.
 
 ### 6.3 `vowit unwrap --env <env-file> --kem-priv <file>`
 
-Verifies `ciphertext_sha256` and AES-GCM AAD. On success, writes the exact canonical `vowit-meta-v1` JSON to stdout. On digest mismatch or GCM failure, exit non-zero and write nothing of the plaintext.
+Verifies `ciphertext_sha256` and AES-GCM AAD. On success, writes the exact canonical `vowit-meta-v1` JSON to stdout. On digest mismatch or GCM failure, exit non-zero and write nothing of the plaintext. In v1, `unwrap` also fails closed if decrypted `biomarker_ext` is non-null.
 
 ### 6.4 `vowit sign --commit <sha> --env <env-file> --sign-priv <file> [--attach-note]`
 
@@ -437,7 +439,31 @@ From `docs/DECISIONS.md` `L195–L197` and `keeper.md` §7:
 
 ---
 
-## 11. Red-to-green acceptance criteria (Steward `crates/vowit` pull request)
+## 11. Phase 2 extension: live & learned biomarkers (`vowit-bio-ext-v1`, not built in v1)
+
+This interface is specced so Phase 2 can be reviewed later. It does not expand or block the Phase 1 `crates/vowit` core proof-of-work build.
+
+- **Advisory factor only.** `biomarker_ext` lives inside `T2` ciphertext. It never appears in public trailers, `refs/notes/vowit`, outer `vowit-t2-env-v1`, or CI logs. It is never a KDF input, hard unlock factor, or sole trust factor. Biomarker readings are noisy, drift with illness, stress, and age, and cannot be rotated if leaked.
+- **Two inputs, coarse bands only.** Zero floats. No raw time series. No diagnoses.
+  - *Live biomarkers:* wearable or fitness-app snapshot freshness and a coarse status band.
+  - *Learned biomarkers:* on-device personal baseline/drift model. Local-only, matching the ensembly local-model-layer policy of localhost inference and no cloud fallback without an explicit owner yes.
+- **Placeholder shape for Phase 2 review** (not accepted by v1 `wrap`):
+
+```json
+{"baseline_match_band":"match","ext_version":"vowit-bio-ext-v1","live_freshness_band":"fresh","model_version_sha256":null,"source_class":"wearable"}
+```
+
+Allowed enums: `source_class` is `"wearable"` | `"fitness-app"` | `"manual-band"`; `live_freshness_band` is `"fresh"` | `"stale"` | `"unavailable"`; `baseline_match_band` is `"match"` | `"mild_drift"` | `"strong_drift"` | `"unavailable"`; `model_version_sha256` is 64 lowercase hex or `null`. Keys in the example above are shown in canonical sorted order.
+
+- **Fail soft in Phase 2.** Missing, stale, or drifted readings emit `HOLD` or confidence notes in the Phase 2 private verifier. They never hard-block commits.
+- **GDPR special-category data (Article 9) and `malware-as-user`.** Wearable and app exports remain software inputs on the host. They are spoofable and are not cryptographic proof of human presence. PLSI Privacy Guard review is required before any Phase 2 build reads real data of this class.
+- **Schema isolation.** The extension lives strictly inside `vowit`'s own `T2` payload. Zero coupling to `ensembly-localmodel` or `ensembly-bundle`.
+
+Phase 1 `wrap` / `unwrap` continue to require `biomarker_ext: null`.
+
+---
+
+## 12. Red-to-green acceptance criteria (Steward `crates/vowit` pull request)
 
 These tests land with the crate, not with this spec pull request. Golden vectors use clearly marked test-only ephemeral keys.
 
@@ -449,6 +475,7 @@ These tests land with the crate, not with this spec pull request. Golden vectors
 6. Round-trip `wrap` → `unwrap` reproduces exact `vowit-meta-v1` bytes.
 7. `verify --mode hold` flags unsigned/invalid commits without falsely returning `PASS`; `--mode enforce` exits non-zero.
 8. Deterministic committed golden test vectors (clearly marked test-only ephemeral keys).
+9. `wrap` rejects non-null `biomarker_ext` in v1 (fail closed until Phase 2 privacy review).
 
 `hold` mode: unsigned commit → `HOLD` + exit `0`. Invalid signature → `FAIL` + exit `0`. `enforce` mode: `HOLD` or `FAIL` → non-zero exit.
 
@@ -456,7 +483,7 @@ These tests land with the crate, not with this spec pull request. Golden vectors
 
 ## Appendix A. Canonical field order (sorted keys)
 
-`vowit-meta-v1`: `agent_class`, `coarse_region`, `exec_env`, `harness`, `harness_bin_sha256`, `harness_version`, `host_alias`, `iana_tz`, `input_ref_sha256`, `receipt_id`, `schema_version`, `session_id`, `timestamp_utc`
+`vowit-meta-v1`: `agent_class`, `biomarker_ext`, `coarse_region`, `exec_env`, `harness`, `harness_bin_sha256`, `harness_version`, `host_alias`, `iana_tz`, `input_ref_sha256`, `receipt_id`, `schema_version`, `session_id`, `timestamp_utc`
 
 `vowit-t2-env-v1`: `bytes`, `ciphertext_b64`, `ciphertext_sha256`, `encapsulated_key_b64`, `encryption_scheme`, `kem_key_id`, `nonce_b64`, `schema_version`
 
