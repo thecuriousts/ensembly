@@ -429,3 +429,61 @@ Existing crates already verify before load/unpack: `crates/ensembly-localmodel/s
 
 **Threat-model floor:** Hashes, P2P verification, and timestamp anchors prove **byte match to a committed root hash only** — not host integrity (`malware-as-user`), training honesty, or public-swarm metadata privacy.
 
+## vowit commit provenance & multifactor tracing (2026-12-24)
+
+**Verdict:** Approved 24 Dec 2026 for spec publication (`vowit/SPEC.md`) and the minimum core proof-of-work slice only (`crates/vowit`, `publish = false`, ephemeral test keys only). Out of scope for v1: `shrincs-exp` code, `Lineage-Ref`, real personal key issuance, `#104`, `Q9`, and any union schema with `ensembly-localmodel` or `ensembly-bundle`. Spec: [vowit/SPEC.md](../vowit/SPEC.md). Issue: `#137`. Decision: https://github.com/thecuriousts/ensembly/issues/137#issuecomment-8042357124. KSP id: `KSP-TBD` (Linear over free issue limit).
+
+**Context:** Issue `#137` cites `p10ns11y/visualizer#174`, `thecuriousts/ensembly#135` / merged PR `#136` (`94b5bb2a`), and `p10ns11y/arch-machine/blob/234a7959725f5cb9fca629ee6231808368704923/arch-design/keeper.md`. Registry check (24 Dec 2026): `vowit` returned `404` on `crates.io` and `npm`; `probelabs/vow` is unrelated. `T2` remains `ML-KEM-768` + `AES-256-GCM` (`L191`). Threat floor remains `L195–L197`. PR `#136` ciphertext-only `T3` outer envelope is unchanged.
+
+### 1. Algorithms (vs `SHRINCS`)
+
+| Adopt | Defer | Refuse |
+|-------|-------|--------|
+| `T2` (`ML-KEM-768` + `AES-256-GCM`) for metadata encryption and hybrid `Ed25519` + stateless `ML-DSA-65` (FIPS 204: 1,952 B pk / 3,309 B sig; 5,261 B combined) as default for daily signing with separate sign and KEM keypairs | `SLH-DSA` (FIPS 205: `128s` 32 B pk / 7,856 B sig; `256s` 64 B pk / 29,792 B sig) to optional production offline root / key-event certs and PQC crate audit | `SHRINCS` (BIP 363 draft v0.2.0, numbered 15 Dec 2026) **for default/production** (allowed only as future opt-in single-host `shrincs-exp` lab profile; not built in v1) |
+
+### 2. 3-tier keys & backup
+
+| Adopt | Defer | Refuse |
+|-------|-------|--------|
+| Cold offline root, unique per-host daily keys (1-year expiry), ephemeral per-run / OIDC cloud/CI identity, annual temp-dir restore drill | Issuing real daily keys until `keeper` code checks (`k=2/n=3` in `§0` vs `DEFAULT_K=3` in `§7`, plus plaintext offline escrow file) and `visualizer#174` GPG/SSH key cleanup finish | Cloning daily keys across hosts or persistent personal keys in cloud/CI |
+
+### 3. Public / private privacy boundary (`visualizer#174`)
+
+| Adopt | Defer | Refuse |
+|-------|-------|--------|
+| Compact 1-line public trailers (`Provenance-Receipt`, `Provenance-Class`, `Provenance-Version`, optional rounded TZ band) plus ~3.4 KB hybrid sig in `refs/notes/vowit`, full context in `T2` ciphertext, ciphertext-only outer `T3` envelope (per `#136`). Existing `Co-authored-by` Gmail rule stays unchanged | `Lineage-Ref` | Raw hostnames, OS usernames, home paths, `100.x` IPs, cities/GPS, raw session IDs, binary paths, or prompts in public git/trailers/CI logs |
+
+### 4. CI re-verification & threat floor
+
+| Adopt | Defer | Refuse |
+|-------|-------|--------|
+| Local hooks + `vowit` wrapper for ergonomics, CI verify in `HOLD` shadow mode first (matching `visualizer#174` Phase 1) before `FAIL`, honest `malware-as-user` limit (`docs/DECISIONS.md` `L195–L197`), and `location` / `coarse_region` weight `0` for KDF, unlock, or trust (`keeper.md` §7) | Prompt-taint and geo/TZ anomaly engines to `visualizer#174` private verifier | Treating local hooks (`--no-verify`) or self-reported metadata as security guarantees |
+
+### 5. Placement & phasing
+
+| Adopt | Defer | Refuse |
+|-------|-------|--------|
+| `vowit/` at repo root for spec/schemas/vectors (matching `liturgy-workflow/`) and `crates/vowit` (`publish = false`, CLI `vowit`) for the Rust build, kept separate from `#104`, `Q9`, `ensembly-localmodel`, and `ensembly-bundle` | `shrincs-exp` build | Merging `vowit` into `ensembly-localmodel` or `ensembly-bundle` schemas |
+
+### Opt-in `shrincs-exp` lab profile (spec only, not built in v1)
+
+Verified pk + sig totals: `SHRINCS` stateful (v0.2.0, 15 Dec 2026) **596–4,663 B** (48 B pk + 548–4,615 B sig); `SHRINCS` stateless fallback **5,825 B** (48 B pk + 5,777 B sig); `ML-DSA-65` **5,261 B** (1,952 B pk + 3,309 B sig); `SLH-DSA-128s` **7,888 B** (32 B pk + 7,856 B sig).
+
+| Scheme | pk | sig | pk + sig |
+|--------|----|-----|----------|
+| `SHRINCS` stateful | 48 B | 548–4,615 B | 596–4,663 B |
+| `SHRINCS` stateless fallback | 48 B | 5,777 B | 5,825 B |
+| `ML-DSA-65` | 1,952 B | 3,309 B | 5,261 B |
+| `SLH-DSA-128s` | 32 B | 7,856 B | 7,888 B |
+
+Lab / niche candidates (not v1 build):
+
+1. Offline root / revocation certs (lab candidate only; production root stays deferred to FIPS 205 `SLH-DSA`, 32 B pk at `128s`).
+2. Single-use cloud / agent-run keys (deleted after one short run).
+3. `T3` backup Merkle-root anchor (lab only; PR `#136` `T3` anchor spec unchanged).
+4. Air-gapped QR / NFC transport (smallest combined pk + sig on stateful path).
+5. Short 48 B trust pin (note: for pubkey-only pins without a sig, `SLH-DSA-128s` is smaller at 32 B).
+6. State-loss fallback drill (crash-mid-sign and restore fallback to stateless mode).
+
+**Precision notes:** `SLH-DSA-128s` pk is 32 B < `SHRINCS` 48 B for pubkey-only pins. `SHRINCS` stateless fallback 5,825 B > `ML-DSA-65` 5,261 B. Production offline root stays deferred to FIPS 205 `SLH-DSA`. PR `#136` `T3` anchor spec is unchanged.
+
