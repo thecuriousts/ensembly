@@ -1,0 +1,59 @@
+#!/bin/sh
+# Optional vowit post-commit hook. Never auto-installed.
+# Opt in with VOWIT_ENV and VOWIT_SIGN_PRIV after the commit carries Provenance-Receipt.
+# git commit --no-verify skips this hook. The private key path is a file, never key bytes on argv.
+set -eu
+
+if [ -z "${VOWIT_ENV:-}" ] && [ -z "${VOWIT_SIGN_PRIV:-}" ]; then
+  exit 0
+fi
+
+hint() {
+  printf 'vowit: %s\n' "$1" >&2
+}
+
+if [ -z "${VOWIT_ENV:-}" ] || [ -z "${VOWIT_SIGN_PRIV:-}" ]; then
+  hint 'set both VOWIT_ENV and VOWIT_SIGN_PRIV to attach refs/notes/vowit'
+  exit 0
+fi
+
+if ! git log -1 --format=%B | grep -q '^Provenance-Receipt:'; then
+  exit 0
+fi
+
+find_vowit() {
+  if [ -n "${VOWIT_BIN:-}" ] && [ -x "$VOWIT_BIN" ]; then
+    printf '%s\n' "$VOWIT_BIN"
+    return 0
+  fi
+  if command -v vowit >/dev/null 2>&1; then
+    command -v vowit
+    return 0
+  fi
+  toplevel=$(git rev-parse --show-toplevel 2>/dev/null) || return 1
+  if [ -x "$toplevel/target/debug/vowit" ]; then
+    printf '%s\n' "$toplevel/target/debug/vowit"
+    return 0
+  fi
+  return 1
+}
+
+fail_soft() {
+  hint "$1"
+  if [ "${VOWIT_STRICT:-}" = 1 ]; then
+    exit 1
+  fi
+  exit 0
+}
+
+if [ ! -f "$VOWIT_ENV" ] || [ ! -f "$VOWIT_SIGN_PRIV" ]; then
+  fail_soft 'sign inputs missing; commit kept'
+fi
+
+vowit_bin=$(find_vowit) || fail_soft 'vowit binary not found; commit kept'
+
+if ! "$vowit_bin" sign --commit HEAD --env "$VOWIT_ENV" --sign-priv "$VOWIT_SIGN_PRIV" --attach-note >/dev/null; then
+  fail_soft 'sign --attach-note failed; commit kept'
+fi
+
+exit 0

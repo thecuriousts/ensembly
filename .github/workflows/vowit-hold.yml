@@ -1,0 +1,68 @@
+name: vowit-hold
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vowit-hold-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  hold:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: fetch vowit notes
+        run: git fetch --no-tags origin '+refs/notes/vowit:refs/notes/vowit' || true
+      - name: build vowit
+        run: cargo build --locked -p vowit
+      - name: hook tests
+        run: vowit/hooks/test-hooks.sh
+      - name: advisory verify
+        env:
+          TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          printf '%s\n' '[]' > "$RUNNER_TEMP/vowit-keyring.json"
+          set +e
+          target/debug/vowit verify --commit "$TARGET_SHA" --keyring "$RUNNER_TEMP/vowit-keyring.json" --mode hold \
+            > "$RUNNER_TEMP/vowit-verdict.json"
+          verify_ec=$?
+          set -e
+          if [ ! -s "$RUNNER_TEMP/vowit-verdict.json" ]; then
+            printf '%s\n' '{"commit_sha":"","reason_codes":["missing_note"],"receipt_id":"","sign_key_id":"","verdict":"HOLD"}' \
+              > "$RUNNER_TEMP/vowit-verdict.json"
+          fi
+          cat "$RUNNER_TEMP/vowit-verdict.json"
+          {
+            printf '## vowit HOLD\n\n'
+            printf '```json\n'
+            cat "$RUNNER_TEMP/vowit-verdict.json"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # hold mode is advisory: keep the job green even if verify itself failed to start.
+          if [ "$verify_ec" -ne 0 ]; then
+            printf 'vowit verify exited %s; advisory HOLD workflow still succeeds\n' "$verify_ec"
+          fi
+          exit 0
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vowit-verdict
+          path: ${{ runner.temp }}/vowit-verdict.json
+          if-no-files-found: error
