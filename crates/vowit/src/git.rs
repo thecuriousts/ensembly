@@ -12,9 +12,9 @@ pub struct CommitView {
     pub message: Vec<u8>,
 }
 
-pub fn read_commit(sha: &str) -> Result<CommitView, Error> {
-    let full = rev_parse(sha)?;
-    let raw = git_stdout(&["cat-file", "commit", &full])?;
+pub fn read_commit(repo: &Path, sha: &str) -> Result<CommitView, Error> {
+    let full = rev_parse(repo, sha)?;
+    let raw = git_stdout(repo, &["cat-file", "commit", &full])?;
     parse_commit(&full, &raw)
 }
 
@@ -73,8 +73,9 @@ pub fn message_sha256(message: &[u8]) -> String {
     sha256_hex(message)
 }
 
-pub fn read_note(sha: &str) -> Result<Option<Vec<u8>>, Error> {
+pub fn read_note(repo: &Path, sha: &str) -> Result<Option<Vec<u8>>, Error> {
     let output = Command::new("git")
+        .current_dir(repo)
         .args(["notes", "--ref=vowit", "show", sha])
         .output()
         .map_err(|_| Error::Git("notes show failed"))?;
@@ -85,10 +86,11 @@ pub fn read_note(sha: &str) -> Result<Option<Vec<u8>>, Error> {
     }
 }
 
-pub fn attach_note(sha: &str, note: &[u8], dir: &Path) -> Result<(), Error> {
+pub fn attach_note(repo: &Path, sha: &str, note: &[u8], dir: &Path) -> Result<(), Error> {
     let tmp = dir.join("vowit-note.json");
     std::fs::write(&tmp, note).map_err(|_| Error::Io("write failed"))?;
     let status = Command::new("git")
+        .current_dir(repo)
         .args([
             "notes",
             "--ref=vowit",
@@ -108,8 +110,8 @@ pub fn attach_note(sha: &str, note: &[u8], dir: &Path) -> Result<(), Error> {
     }
 }
 
-fn rev_parse(sha: &str) -> Result<String, Error> {
-    let out = git_stdout(&["rev-parse", sha])?;
+fn rev_parse(repo: &Path, sha: &str) -> Result<String, Error> {
+    let out = git_stdout(repo, &["rev-parse", sha])?;
     let text = String::from_utf8(out).map_err(|_| Error::Git("rev-parse"))?;
     let full = text.trim().to_string();
     if is_lower_hex(&full, 40) {
@@ -119,8 +121,9 @@ fn rev_parse(sha: &str) -> Result<String, Error> {
     }
 }
 
-fn git_stdout(args: &[&str]) -> Result<Vec<u8>, Error> {
+fn git_stdout(repo: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
     let output = Command::new("git")
+        .current_dir(repo)
         .args(args)
         .output()
         .map_err(|_| Error::Git("git command failed"))?;

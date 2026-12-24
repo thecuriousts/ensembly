@@ -102,10 +102,15 @@ pub fn unwrap_with_expected_receipt(
 
 #[cfg(test)]
 pub fn seal_raw_for_tests(plain: &[u8], kem_pub: &[u8]) -> Result<Vec<u8>, Error> {
+    let framed = frame(plain)?;
+    seal_framed_for_tests(&framed, kem_pub)
+}
+
+#[cfg(test)]
+pub fn seal_framed_for_tests(framed: &[u8], kem_pub: &[u8]) -> Result<Vec<u8>, Error> {
     let ek = load_kem_pub(kem_pub)?;
     let ek_bytes = ek.to_bytes();
     let kem_key_id = kem_key_id_from_ek(ek_bytes.as_ref());
-    let framed = frame(plain)?;
     let (ct_kem, shared) = encapsulate(&ek);
     let encapsulated_key_b64 = encode_b64(&ct_kem);
     let key = derive_key(&shared, &kem_key_id)?;
@@ -116,7 +121,7 @@ pub fn seal_raw_for_tests(plain: &[u8], kem_pub: &[u8]) -> Result<Vec<u8>, Error
         .encrypt(
             Nonce::from_slice(&nonce),
             Payload {
-                msg: &framed,
+                msg: framed,
                 aad: &aad,
             },
         )
@@ -154,7 +159,8 @@ fn aad_bytes(kem_key_id: &str, encapsulated_key_b64: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{seal_raw_for_tests, unwrap_bytes, wrap};
+    use super::{seal_framed_for_tests, seal_raw_for_tests, unwrap_bytes, wrap};
+    use crate::frame::frame;
     use crate::keys::keygen_ephemeral;
     use tempfile::TempDir;
 
@@ -167,13 +173,69 @@ mod tests {
         keygen_ephemeral(&keys).expect("keygen");
         let kem_pub = std::fs::read(keys.join("kem.pub")).expect("pub");
         let kem_priv = std::fs::read(keys.join("kem.priv")).expect("priv");
-        let bad = META.replace(
-            "\"biomarker_ext\":null",
-            "\"biomarker_ext\":\"SENTINEL_BIO_VALUE\"",
-        );
-        let env = seal_raw_for_tests(bad.as_bytes(), &kem_pub).expect("seal raw");
-        let err = unwrap_bytes(&env, &kem_priv).expect_err("unwrap");
-        assert!(!err.to_string().contains("SENTINEL_BIO_VALUE"));
+        let cases = [
+            META.replace("\"biomarker_ext\":null,", ""),
+            META.replace("\"biomarker_ext\":null", "\"biomarker_ext\":\"\""),
+            META.replace("\"biomarker_ext\":null", "\"biomarker_ext\":\"null\""),
+            META.replace("\"biomarker_ext\":null", "\"biomarker_ext\":{}"),
+            META.replace(
+                "\"biomarker_ext\":null",
+                "\"biomarker_ext\":\"SENTINEL_BIO_VALUE\"",
+            ),
+            META.replace("\"biomarker_ext\":null", "\"biomarker_ext\":1.0"),
+            META.replace("\"biomarker_ext\":null", "\"biomarker_ext\":1e0"),
+            META.replace("\"biomarker_ext\":null", "\"biomarker_ext\":[]"),
+            META.replace("\"biomarker_ext\":null", "\"biomarker_ext\":false"),
+            META.replace("\"biomarker_ext\":null", "\"biomarker_ext\":0"),
+            META.replace(
+                "\"biomarker_ext\":null",
+                "\"biomarker_ext\":null,\"biomarkers\":null",
+            ),
+            META.replace(
+                "\"biomarker_ext\":null",
+                "\"biomarker_ext\":null,\"health\":null",
+            ),
+            META.replace(
+                "\"biomarker_ext\":null",
+                "\"biomarker_ext\":null,\"bio_ext\":null",
+            ),
+            META.replace(
+                "\"biomarker_ext\":null",
+                "\"biomarker_ext\":null,\"biomarker_ext\":null",
+            ),
+        ];
+        for case in cases {
+            let env = seal_raw_for_tests(case.as_bytes(), &kem_pub).expect("seal raw");
+            let err = unwrap_bytes(&env, &kem_priv).expect_err("unwrap");
+            let text = err.to_string();
+            assert!(!text.contains("SENTINEL_BIO_VALUE"));
+            assert!(!text.contains("1.0"));
+            assert!(!text.contains("1e0"));
+        }
         let _ = wrap(META.as_bytes(), &kem_pub).expect("wrap");
+    }
+
+    #[test]
+    fn unwrap_rejects_bad_framing() {
+        let dir = TempDir::new().expect("temp");
+        let keys = dir.path().join("keys");
+        keygen_ephemeral(&keys).expect("keygen");
+        let kem_pub = std::fs::read(keys.join("kem.pub")).expect("pub");
+        let kem_priv = std::fs::read(keys.join("kem.priv")).expect("priv");
+
+        let mut padded = frame(META.as_bytes()).expect("frame");
+        padded[1023] = 1;
+        let env = seal_framed_for_tests(&padded, &kem_pub).expect("seal");
+        assert!(unwrap_bytes(&env, &kem_priv).is_err());
+
+        let mut oob = frame(META.as_bytes()).expect("frame");
+        oob[..4].copy_from_slice(&2000u32.to_be_bytes());
+        let env = seal_framed_for_tests(&oob, &kem_pub).expect("seal");
+        assert!(unwrap_bytes(&env, &kem_priv).is_err());
+
+        let mut overflow = frame(META.as_bytes()).expect("frame");
+        overflow[..4].copy_from_slice(&u32::MAX.to_be_bytes());
+        let env = seal_framed_for_tests(&overflow, &kem_pub).expect("seal");
+        assert!(unwrap_bytes(&env, &kem_priv).is_err());
     }
 }

@@ -111,7 +111,8 @@ fn run(cli: Cli) -> Result<u8, vowit::Error> {
             } else {
                 AttachNote::No
             };
-            let note = sign_commit(&commit, &env, &sign_priv, attach)?;
+            let repo = std::env::current_dir().map_err(|_| vowit::Error::Io("cwd"))?;
+            let note = sign_commit(&repo, &commit, &env, &sign_priv, attach)?;
             use std::io::Write;
             std::io::stdout()
                 .write_all(&note)
@@ -125,7 +126,8 @@ fn run(cli: Cli) -> Result<u8, vowit::Error> {
             mode,
             note,
         } => {
-            let report = verify_commit(&commit, &keyring, note.as_deref())?;
+            let repo = std::env::current_dir().map_err(|_| vowit::Error::Io("cwd"))?;
+            let report = verify_commit(&repo, &commit, &keyring, note.as_deref())?;
             println!(
                 "{}",
                 String::from_utf8(report.canonical_json())

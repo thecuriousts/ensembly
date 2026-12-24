@@ -12,7 +12,10 @@ const PATTERNS: &[&str] = &[
     "heart_rate",
     "sleep_stage",
     "session_id",
+    "sess-",
     ".ts.net",
+    ".local",
+    "hostname",
 ];
 
 pub fn scan_public(text: &str, field: &'static str) -> Result<(), Error> {

@@ -113,12 +113,13 @@ pub fn unwrap_files(
 }
 
 pub fn sign_commit(
+    repo: &Path,
     commit: &str,
     env_path: &Path,
     sign_priv: &Path,
     attach: AttachNote,
 ) -> Result<Vec<u8>, Error> {
-    let view = read_commit(commit)?;
+    let view = read_commit(repo, commit)?;
     let env = parse_env(&fs::read(env_path)?)?;
     let receipt_id = receipt_from_message(&view.message)?;
     let priv_bytes = fs::read(sign_priv)?;
@@ -147,7 +148,7 @@ pub fn sign_commit(
     scan_public(std::str::from_utf8(&view.message).unwrap_or(""), "trailer")?;
     if matches!(attach, AttachNote::Yes) {
         let dir = std::env::temp_dir();
-        attach_note(&view.sha, &bytes, &dir)?;
+        attach_note(repo, &view.sha, &bytes, &dir)?;
     }
     Ok(bytes)
 }
@@ -159,11 +160,12 @@ pub enum AttachNote {
 }
 
 pub fn verify_commit(
+    repo: &Path,
     commit: &str,
     keyring_path: &Path,
     note_path: Option<&Path>,
 ) -> Result<VerifyReport, Error> {
-    let view = match read_commit(commit) {
+    let view = match read_commit(repo, commit) {
         Ok(v) => v,
         Err(_) => {
             return Ok(fail_report(commit, "schema", "", ""));
@@ -176,7 +178,7 @@ pub fn verify_commit(
     let note_bytes = if let Some(path) = note_path {
         Some(fs::read(path)?)
     } else {
-        read_note(&view.sha)?
+        read_note(repo, &view.sha)?
     };
     let Some(note_bytes) = note_bytes else {
         return Ok(hold_report(&view.sha, "missing_note"));
