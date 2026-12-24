@@ -1,7 +1,7 @@
 #!/bin/sh
 # Optional vowit post-commit hook. Never auto-installed.
 # Opt in with VOWIT_ENV and VOWIT_SIGN_PRIV after the commit carries Provenance-Receipt.
-# git commit --no-verify skips this hook. The private key path is a file, never key bytes on argv.
+# git commit --no-verify still invokes this hook; leave opt-in env vars unset to keep the commit unsigned. The private key path is a file, never key bytes on argv.
 set -eu
 
 if [ -z "${VOWIT_ENV:-}" ] && [ -z "${VOWIT_SIGN_PRIV:-}" ]; then

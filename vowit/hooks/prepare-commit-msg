@@ -1,7 +1,7 @@
 #!/bin/sh
 # Optional vowit prepare-commit-msg hook. Never auto-installed.
 # Opt in with VOWIT_RECEIPT_ID, or wrap with VOWIT_META + VOWIT_KEM_PUB + VOWIT_ENV_OUT.
-# git commit --no-verify skips this hook. Secrets stay in files, never on argv.
+# git commit --no-verify still invokes this hook; leave opt-in env vars unset to keep the commit unsigned. Secrets stay in files, never on argv.
 set -eu
 
 MSG_FILE=${1:-}
