@@ -38,7 +38,7 @@ This document is the implementation contract for Steward. `vowit/` holds specs, 
 - `Q9` (off-box backup target)
 - Any union schema with `ensembly-localmodel` or `ensembly-bundle`
 - Production `SLH-DSA` offline root (deferred; FIPS 205)
-- Phase 2 live and learned biomarkers (`vowit-bio-ext-v1`; §12). Phase 1 requires `biomarker_ext` to be `null`
+- Phase 2 live and learned biomarkers (`vowit-bio-ext-v1`; §11). Phase 1 requires `biomarker_ext` to be `null`
 
 **Registry check (24 Dec 2026).** `vowit` returned `404` on `crates.io` and `npm`. `probelabs/vow` is an unrelated tool.
 
@@ -134,7 +134,7 @@ This object never enters public git, trailers, notes, or CI logs.
 | `coarse_region` | string or `null` | Optional coarse region. Weight `0` for KDF, unlock, or trust |
 | `agent_class` | string | `"human"` \| `"plan"` \| `"build"` \| `"review"` \| `"ops"` |
 | `input_ref_sha256` | string | 64 lowercase hex of the task/issue ref. Zero prompt text |
-| `biomarker_ext` | `null` or object | Strictly inside `T2` ciphertext. **Phase 1 rule:** MUST be `null`. `wrap`, `unwrap`, and any v1 path that inspects metadata fail closed on a non-null value until PLSI Privacy Guard reviews real handling of this special-category data. Phase 2 shape is §12. |
+| `biomarker_ext` | `null` or object | Strictly inside `T2` ciphertext. **Phase 1 rule:** MUST be `null`. `wrap`, `unwrap`, and any v1 path that inspects metadata fail closed on a non-null value until PLSI Privacy Guard reviews real handling of this special-category data. Phase 2 shape is §11. |
 
 Unknown fields are rejected. Missing required fields are rejected.
 
@@ -247,7 +247,7 @@ Provenance-TZ-Band: utc±N
 - `Provenance-Version` is exactly `vowit-pow-v1`.
 - `Provenance-TZ-Band` is a rounded integer UTC offset bucket (`utc+0`, `utc-5`, `utc+1`) or the trailer is omitted. Exact IANA names stay in `T2` ciphertext.
 
-`sign` fails if `Provenance-Receipt` is missing or its `receipt_id` does not match the envelope metadata.
+`sign` fails if `Provenance-Receipt` is missing or malformed; it binds that `receipt_id` into `vowit-sign-input-v1` without decrypting the `T2` envelope. Matching against decrypted `vowit-meta-v1.receipt_id` happens only when a private verifier runs `unwrap`; public `verify` checks that the trailer matches the signed `vowit-sign-input-v1.receipt_id`.
 
 ### 5.2 Hard redaction deny list
 
@@ -305,7 +305,7 @@ Verifies `ciphertext_sha256` and AES-GCM AAD. On success, writes the exact canon
 
 1. Read commit `tree`, `parents` in header order, and raw `message` bytes.
 2. Read `ciphertext_sha256` from `--env`.
-3. Parse `Provenance-Receipt: vowit:v1:<receipt_id>` from the commit message. Exit non-zero if the trailer is missing or malformed. That `receipt_id` is the value bound into `vowit-sign-input-v1`. The operator must have written the same `receipt_id` that `wrap` sealed; `verify` later checks the trailer against the signed `receipt_id`.
+3. Parse `Provenance-Receipt: vowit:v1:<receipt_id>` from the commit message. Exit non-zero if the trailer is missing or malformed. That `receipt_id` is the value bound into `vowit-sign-input-v1`. The operator must have written the same `receipt_id` that `wrap` sealed; Public `verify` checks the trailer against the signed `receipt_id`; matching against decrypted `vowit-meta-v1.receipt_id` happens only on `unwrap`.
 4. Build and sign `vowit-sign-input-v1`.
 5. Emit `vowit-note-v1` JSON on stdout.
 6. If `--attach-note` is set, write that JSON to `refs/notes/vowit` for `<sha>`.
