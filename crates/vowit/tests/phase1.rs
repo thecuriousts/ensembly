@@ -516,7 +516,7 @@ fn verify_hold_enforce_exit_matrix_and_redaction() {
 
     let redacted_note = String::from_utf8(note.clone()).expect("utf8").replace(
         "vowit-note-v1",
-        "vowit-note-v1 /home/example 100.64.0.1 node.example.ts.net sess-raw-fixture hostname.example.invalid session_id hrv spo2 heart_rate sleep_stage bio_ext biomarkers health biomarker",
+        "vowit-note-v1 /home/example 100.64.0.1 node.example.ts.net sess-raw-fixture hostname.example.invalid session_id hrv spo2 heart_rate sleep_stage bio_ext biomarkers health biomarker", // pre-push-allow
     );
     fs::write(repo.path().join("note.json"), redacted_note).expect("note");
     let fail = Command::new(bin())
@@ -539,8 +539,8 @@ fn verify_hold_enforce_exit_matrix_and_redaction() {
     assert_eq!(fail_json["verdict"], "FAIL");
     assert_eq!(fail_json["reason_codes"][0], "redaction");
     let fail_text = String::from_utf8_lossy(&fail.stdout);
-    assert!(!fail_text.contains("/home/example"));
-    assert!(!fail_text.contains("100.64.0.1"));
+    assert!(!fail_text.contains("/home/example")); // pre-push-allow
+    assert!(!fail_text.contains("100.64.0.1")); // pre-push-allow
 
     let fail_enforce = Command::new(bin())
         .current_dir(repo.path())

@@ -40,14 +40,14 @@ pub fn keygen_ephemeral(out: &Path) -> Result<KeyIds, Error> {
     let parsed_pub = parse_sign_pub(&pub_json)?;
     let mut ed_sk = ed.to_bytes();
     let mut dsa_sk = dsa.to_seed();
-    let priv_json = encode_sign_priv(&ed_sk, dsa_sk.as_ref());
+    let priv_json = Zeroizing::new(encode_sign_priv(&ed_sk, dsa_sk.as_ref()));
     ed_sk.zeroize();
     dsa_sk.zeroize();
 
     let (dk, ek) = MlKem768::generate_keypair();
     let ek_bytes = ek.to_bytes();
     let kem_id = kem_key_id_from_ek(ek_bytes.as_ref());
-    let seed = dk.to_seed().ok_or(Error::Crypto("kem seed unavailable"))?;
+    let seed = Zeroizing::new(dk.to_seed().ok_or(Error::Crypto("kem seed unavailable"))?);
 
     write_private(&out.join("sign.priv.json"), &priv_json)?;
     write_public(&out.join("sign.pub.json"), &pub_json)?;
@@ -68,8 +68,8 @@ pub fn load_kem_priv(bytes: &[u8]) -> Result<DecapsulationKey768, Error> {
     if bytes.len() != 64 {
         return Err(Error::Crypto("kem private key"));
     }
-    let seed = Seed::try_from(bytes).map_err(|_| Error::Crypto("kem private key"))?;
-    Ok(DecapsulationKey768::from_seed(seed))
+    let seed = Zeroizing::new(Seed::try_from(bytes).map_err(|_| Error::Crypto("kem private key"))?);
+    Ok(DecapsulationKey768::from_seed(*seed))
 }
 
 pub fn encapsulate(ek: &EncapsulationKey768) -> (Vec<u8>, Zeroizing<[u8; 32]>) {

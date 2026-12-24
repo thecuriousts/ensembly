@@ -330,10 +330,6 @@ impl Parser<'_> {
         let n: i64 = text
             .parse()
             .map_err(|_| Error::schema("integer out of range"))?;
-        let as_f = n as f64;
-        if as_f.fract() != 0.0 {
-            return Err(Error::schema("floating-point numbers are rejected"));
-        }
         Ok(Json::Int(n))
     }
 }

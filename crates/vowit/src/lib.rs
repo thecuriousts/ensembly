@@ -107,7 +107,7 @@ pub fn unwrap_files(
     receipt_id: Option<&str>,
 ) -> Result<Vec<u8>, Error> {
     let env_bytes = fs::read(env)?;
-    let priv_bytes = fs::read(kem_priv)?;
+    let priv_bytes = zeroize::Zeroizing::new(fs::read(kem_priv)?);
     let plain = unwrap_with_expected_receipt(&env_bytes, &priv_bytes, receipt_id)?;
     Ok(plain.to_vec())
 }
@@ -122,7 +122,7 @@ pub fn sign_commit(
     let view = read_commit(repo, commit)?;
     let env = parse_env(&fs::read(env_path)?)?;
     let receipt_id = receipt_from_message(&view.message)?;
-    let priv_bytes = fs::read(sign_priv)?;
+    let priv_bytes = zeroize::Zeroizing::new(fs::read(sign_priv)?);
     let (ed, dsa, sign_key_id) = load_sign_priv(&priv_bytes)?;
     let input = encode_sign_input(
         &env.ciphertext_sha256,
@@ -145,10 +145,10 @@ pub fn sign_commit(
     };
     let bytes = encode_note(&note);
     scan_note_fields(&bytes)?;
-    scan_public(std::str::from_utf8(&view.message).unwrap_or(""), "trailer")?;
+    let msg = String::from_utf8_lossy(&view.message);
+    scan_public(&msg, "trailer")?;
     if matches!(attach, AttachNote::Yes) {
-        let dir = std::env::temp_dir();
-        attach_note(repo, &view.sha, &bytes, &dir)?;
+        attach_note(repo, &view.sha, &bytes)?;
     }
     Ok(bytes)
 }

@@ -103,7 +103,7 @@ pub struct SignPub {
     pub sign_key_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct SignPriv {
     pub ed25519_sk: Vec<u8>,
     pub mldsa65_sk: Vec<u8>,
@@ -201,6 +201,12 @@ pub fn parse_env(bytes: &[u8]) -> Result<Envelope, Error> {
         Some(Json::Int(n)) if *n >= 0 => usize::try_from(*n).map_err(|_| Error::schema("bytes"))?,
         _ => return Err(Error::schema("bytes")),
     };
+    if bytes_n != ciphertext.len() {
+        return Err(Error::schema("bytes"));
+    }
+    if crate::codec::sha256_hex(&ciphertext) != ciphertext_sha256 {
+        return Err(Error::schema("ciphertext_sha256"));
+    }
     Ok(Envelope {
         kem_key_id,
         encapsulated_key_b64,

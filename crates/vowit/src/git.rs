@@ -1,5 +1,6 @@
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::codec::{is_lower_hex, sha256_hex};
 use crate::error::Error;
@@ -86,23 +87,20 @@ pub fn read_note(repo: &Path, sha: &str) -> Result<Option<Vec<u8>>, Error> {
     }
 }
 
-pub fn attach_note(repo: &Path, sha: &str, note: &[u8], dir: &Path) -> Result<(), Error> {
-    let tmp = dir.join("vowit-note.json");
-    std::fs::write(&tmp, note).map_err(|_| Error::Io("write failed"))?;
-    let status = Command::new("git")
+pub fn attach_note(repo: &Path, sha: &str, note: &[u8]) -> Result<(), Error> {
+    let mut child = Command::new("git")
         .current_dir(repo)
-        .args([
-            "notes",
-            "--ref=vowit",
-            "add",
-            "-f",
-            "-F",
-            tmp.to_str().ok_or(Error::Io("temp path"))?,
-            sha,
-        ])
-        .status()
+        .args(["notes", "--ref=vowit", "add", "-f", "-F", "-", sha])
+        .stdin(Stdio::piped())
+        .spawn()
         .map_err(|_| Error::Git("notes add failed"))?;
-    let _ = std::fs::remove_file(&tmp);
+    {
+        let mut stdin = child.stdin.take().ok_or(Error::Git("notes add failed"))?;
+        stdin
+            .write_all(note)
+            .map_err(|_| Error::Io("write failed"))?;
+    }
+    let status = child.wait().map_err(|_| Error::Git("notes add failed"))?;
     if status.success() {
         Ok(())
     } else {
