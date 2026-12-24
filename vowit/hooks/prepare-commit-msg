@@ -1,0 +1,110 @@
+#!/bin/sh
+# Optional vowit prepare-commit-msg hook. Never auto-installed.
+# Opt in with VOWIT_RECEIPT_ID, or wrap with VOWIT_META + VOWIT_KEM_PUB + VOWIT_ENV_OUT.
+# git commit --no-verify still invokes this hook; leave opt-in env vars unset to keep the commit unsigned. Secrets stay in files, never on argv.
+set -eu
+
+MSG_FILE=${1:-}
+SOURCE=${2:-}
+
+if [ -z "$MSG_FILE" ] || [ ! -f "$MSG_FILE" ]; then
+  exit 0
+fi
+
+case $SOURCE in
+  merge | squash | commit)
+    exit 0
+    ;;
+esac
+
+if grep -q '^Provenance-Receipt:' "$MSG_FILE"; then
+  exit 0
+fi
+
+find_vowit() {
+  if [ -n "${VOWIT_BIN:-}" ] && [ -x "$VOWIT_BIN" ]; then
+    printf '%s\n' "$VOWIT_BIN"
+    return 0
+  fi
+  if command -v vowit >/dev/null 2>&1; then
+    command -v vowit
+    return 0
+  fi
+  toplevel=$(git rev-parse --show-toplevel 2>/dev/null) || return 1
+  if [ -x "$toplevel/target/debug/vowit" ]; then
+    printf '%s\n' "$toplevel/target/debug/vowit"
+    return 0
+  fi
+  return 1
+}
+
+valid_receipt() {
+  case $1 in
+    *[!0123456789abcdef]* | '')
+      return 1
+      ;;
+  esac
+  [ "${#1}" -eq 32 ]
+}
+
+extract_receipt() {
+  sed -n 's/.*"receipt_id"[[:space:]]*:[[:space:]]*"\([0123456789abcdef]\{32\}\)".*/\1/p' "$1" |
+    sed -n '1p'
+}
+
+hint() {
+  printf 'vowit: %s\n' "$1" >&2
+}
+
+strict_or_skip() {
+  hint "$1"
+  if [ "${VOWIT_STRICT:-}" = 1 ]; then
+    exit 1
+  fi
+  exit 0
+}
+
+append_trailer() {
+  receipt=$1
+  git interpret-trailers --in-place --if-exists doNothing \
+    --trailer "Provenance-Receipt: vowit:v1:$receipt" "$MSG_FILE"
+}
+
+wrap_ready=0
+if [ -n "${VOWIT_META:-}" ] && [ -n "${VOWIT_KEM_PUB:-}" ] && [ -n "${VOWIT_ENV_OUT:-}" ]; then
+  wrap_ready=1
+fi
+
+if [ "$wrap_ready" -eq 1 ]; then
+  if [ ! -f "$VOWIT_META" ] || [ ! -f "$VOWIT_KEM_PUB" ]; then
+    strict_or_skip 'wrap inputs missing; commit left unchanged'
+  fi
+  vowit_bin=$(find_vowit) || strict_or_skip 'vowit binary not found; commit left unchanged'
+  if ! "$vowit_bin" wrap --meta "$VOWIT_META" --kem-pub "$VOWIT_KEM_PUB" --out "$VOWIT_ENV_OUT" >/dev/null; then
+    strict_or_skip 'wrap failed; commit left unchanged'
+  fi
+  receipt=$(extract_receipt "$VOWIT_META")
+  if ! valid_receipt "$receipt"; then
+    strict_or_skip 'meta receipt_id missing or malformed; commit left unchanged'
+  fi
+  append_trailer "$receipt"
+  exit 0
+fi
+
+if [ -n "${VOWIT_META:-}" ] || [ -n "${VOWIT_KEM_PUB:-}" ] || [ -n "${VOWIT_ENV_OUT:-}" ]; then
+  if [ -z "${VOWIT_RECEIPT_ID:-}" ]; then
+    hint 'set VOWIT_META, VOWIT_KEM_PUB, and VOWIT_ENV_OUT together to wrap'
+    exit 0
+  fi
+fi
+
+if [ -z "${VOWIT_RECEIPT_ID:-}" ]; then
+  exit 0
+fi
+
+if ! valid_receipt "$VOWIT_RECEIPT_ID"; then
+  strict_or_skip 'VOWIT_RECEIPT_ID must be 32 lowercase hex; commit left unchanged'
+fi
+
+append_trailer "$VOWIT_RECEIPT_ID"
+exit 0
