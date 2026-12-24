@@ -38,7 +38,9 @@ This document is the implementation contract for Steward. `vowit/` holds specs, 
 - `Q9` (off-box backup target)
 - Any union schema with `ensembly-localmodel` or `ensembly-bundle`
 - Production `SLH-DSA` offline root (deferred; FIPS 205)
-- Phase 2 live and learned biomarkers (`vowit-bio-ext-v1`; §11). Phase 1 requires `biomarker_ext` to be `null`
+- Phase 2 live and learned biomarkers (`vowit-bio-ext-v1`; §11). Phase 1 requires `biomarker_ext` to be exact JSON `null`
+
+**Phase 1 zero-biomarker surface.** `crates/vowit` Phase 1 MUST have zero biomarker CLI flags, zero biomarker environment variables, zero wearable / HealthKit / PLSI readers, and zero health-data dependencies.
 
 **Registry check (24 Dec 2026).** `vowit` returned `404` on `crates.io` and `npm`. `probelabs/vow` is an unrelated tool.
 
@@ -134,9 +136,11 @@ This object never enters public git, trailers, notes, or CI logs.
 | `coarse_region` | string or `null` | Optional coarse region. Weight `0` for KDF, unlock, or trust |
 | `agent_class` | string | `"human"` \| `"plan"` \| `"build"` \| `"review"` \| `"ops"` |
 | `input_ref_sha256` | string | 64 lowercase hex of the task/issue ref. Zero prompt text |
-| `biomarker_ext` | `null` or object | Strictly inside `T2` ciphertext. **Phase 1 rule:** MUST be `null`. `wrap`, `unwrap`, and any v1 path that inspects metadata fail closed on a non-null value until PLSI Privacy Guard reviews real handling of this special-category data. Phase 2 shape is §11. |
+| `biomarker_ext` | exact JSON `null` in v1 | Strictly inside `T2` ciphertext. **Phase 1 rule:** ALL paths (`wrap`, `unwrap`, and any verifier parsing `vowit-meta-v1`) MUST require exact JSON `null`. Reject an omitted key, `""`, `"null"`, `{}`, `[]`, `0`, `false`, floats, and unknown sibling keys such as `biomarkers`, `health`, or `bio_ext`. Phase 2 shape is §11 and remains blocked. |
 
-Unknown fields are rejected. Missing required fields are rejected.
+Unknown fields are rejected. Missing required fields are rejected. The key `"biomarker_ext"` stays in the schema and in Appendix A.
+
+**Non-echoing errors.** Schema and redaction errors report only the rule and field path (example: `schema: biomarker_ext must be null in v1`). They NEVER echo the rejected value.
 
 ### 4.2 `vowit-t2-env-v1` (ciphertext-only outer envelope)
 
@@ -166,17 +170,26 @@ AAD = b"vowit-t2-env-v1\0" || kem_key_id || b"\0" || encapsulated_key_b64
 
 `encapsulated_key_b64` is the exact ASCII base64 string stored in the envelope. A swapped envelope or a tampered `kem_key_id` fails GCM authentication.
 
+**Constant-length padding (no length oracle).** Before encryption, frame the canonical plaintext as:
+
+```text
+u32_be(len) || canonical_utf8_json || 0x00_pad
+```
+
+Pad with `0x00` bytes to **1,024 B**. If `4 + len > 1024`, pad to the next multiple of 1,024 B. `len` is the canonical JSON byte length. This keeps `vowit-t2-env-v1.bytes` identical for standard `vowit-meta-v1` (`1024 + 16 = 1040` B, including the AES-GCM tag) whether `biomarker_ext` is `null` or later populated, so ciphertext length cannot reveal opt-in or biomarker state.
+
 **Seal steps.**
 
-1. Validate `vowit-meta-v1`. Canonicalize to UTF-8 bytes `P`.
-2. Encapsulate to the recipient `ML-KEM-768` public key → `(encapsulated_key, shared_secret)`.
-3. Derive the AES-256 key with HKDF as above.
-4. Draw a 12-byte random nonce.
-5. AES-256-GCM encrypt `P` with that key, nonce, and AAD → ciphertext\|\|tag.
-6. Set `ciphertext_sha256` and `bytes` from the decoded ciphertext\|\|tag bytes.
-7. Emit canonical `vowit-t2-env-v1`.
+1. Validate `vowit-meta-v1`, including exact JSON `null` for `biomarker_ext` in v1. Canonicalize to UTF-8 bytes `P`.
+2. Frame `P` with the constant-length padding above. Call the framed bytes `F`.
+3. Encapsulate to the recipient `ML-KEM-768` public key → `(encapsulated_key, shared_secret)`.
+4. Derive the AES-256 key with HKDF as above.
+5. Draw a 12-byte random nonce.
+6. AES-256-GCM encrypt `F` with that key, nonce, and AAD → ciphertext\|\|tag.
+7. Set `ciphertext_sha256` and `bytes` from the decoded ciphertext\|\|tag bytes.
+8. Emit canonical `vowit-t2-env-v1`.
 
-**Open steps.** Recompute `ciphertext_sha256` from decoded `ciphertext_b64`. Fail if it does not match the stored digest. Rebuild AAD. AES-GCM decrypt. Parse and validate `vowit-meta-v1`. Output the exact canonical `vowit-meta-v1` JSON (no trailing newline on stdout from `unwrap` is required; tests compare canonical bytes).
+**Open steps.** Recompute `ciphertext_sha256` from decoded `ciphertext_b64`. Fail if it does not match the stored digest. Rebuild AAD. AES-GCM decrypt to framed bytes `F`. Read `u32_be` `len`. Reject if `len` is out of bounds for `F`, or if any pad byte after the JSON is nonzero. Parse and validate `vowit-meta-v1` from the `len` JSON bytes, including exact JSON `null` for `biomarker_ext` in v1. `unwrap` still outputs the exact canonical `vowit-meta-v1` JSON bytes, stripped of framing (no trailing newline on stdout is required; tests compare canonical bytes).
 
 ### 4.3 `vowit-sign-input-v1` (anti-transplant, zero-circularity)
 
@@ -257,14 +270,17 @@ Public trailers, notes, and CI logs must not contain:
 - OS usernames
 - Home paths of the form `/home/<user>` or `/Users/<user>`
 - Tailscale / CGNAT addresses in the `100.x` range
-- Names ending in `.ts.net`
+- Tailnet DNS suffix names
 - Cities or GPS coordinates
 - Raw session IDs
 - Binary paths
 - Prompts
 - Tokens or secrets
+- Biomarker and health-key patterns, including `biomarker*`, `biomarkers`, `health`, `bio_ext`, `hrv`, `spo2`, `heart_rate`, and `sleep_stage`
 
-A redaction hit is verdict `FAIL`.
+`"biomarker_ext"` is completely absent from outer `vowit-t2-env-v1` (not even `null`), from trailers, and from `refs/notes/vowit`.
+
+A redaction hit is verdict `FAIL`. Schema and redaction errors stay non-echoing: rule and field path only.
 
 ### 5.3 `Co-authored-by`
 
@@ -295,11 +311,11 @@ Print `sign_key_id` and `kem_key_id` to stdout.
 
 ### 6.2 `vowit wrap --meta <json-file> --kem-pub <file> --out <env-file>`
 
-Validates `vowit-meta-v1`, seals to `vowit-t2-env-v1`, writes `<env-file>`, and prints `ciphertext_sha256` as 64 lowercase hex plus a newline. In v1, `wrap` rejects a non-null `biomarker_ext` and exits non-zero.
+Validates `vowit-meta-v1`, seals to `vowit-t2-env-v1`, writes `<env-file>`, and prints `ciphertext_sha256` as 64 lowercase hex plus a newline. In v1, `wrap` requires exact JSON `null` for `biomarker_ext`, rejects the omitted key and every non-null stand-in listed in §4.1, exits non-zero, and reports a non-echoing error.
 
 ### 6.3 `vowit unwrap --env <env-file> --kem-priv <file>`
 
-Verifies `ciphertext_sha256` and AES-GCM AAD. On success, writes the exact canonical `vowit-meta-v1` JSON to stdout. On digest mismatch or GCM failure, exit non-zero and write nothing of the plaintext. In v1, `unwrap` also fails closed if decrypted `biomarker_ext` is non-null.
+Verifies `ciphertext_sha256` and AES-GCM AAD, then checks constant-length padding. On success, writes the exact canonical `vowit-meta-v1` JSON to stdout, stripped of framing. On digest mismatch, GCM failure, bad padding, or v1 `biomarker_ext` that is not exact JSON `null`, exit non-zero and write nothing of the plaintext. Errors stay non-echoing.
 
 ### 6.4 `vowit sign --commit <sha> --env <env-file> --sign-priv <file> [--attach-note]`
 
@@ -364,6 +380,7 @@ When adding `crates/vowit`:
 7. Inherit `[workspace.lints]` from root `Cargo.toml`.
 8. Keep `publish = false`.
 9. Do not add dependencies on `ensembly-localmodel` or `ensembly-bundle`.
+10. Phase 1 MUST have zero biomarker CLI flags, zero biomarker environment variables, zero wearable / HealthKit / PLSI readers, and zero health-data dependencies.
 
 PQC crate audit for production issuance stays deferred (§ decision record).
 
@@ -441,25 +458,55 @@ From `docs/DECISIONS.md` `L195–L197` and `keeper.md` §7:
 
 ## 11. Phase 2 extension: live & learned biomarkers (`vowit-bio-ext-v1`, not built in v1)
 
-This interface is specced so Phase 2 can be reviewed later. It does not expand or block the Phase 1 `crates/vowit` core proof-of-work build.
+**Status: Blocked until conditions 1–4 below are verified in code + tests and reviewed again.** Phase 1's `PASS-WITH-CONDITIONS` does not clear Phase 2. This interface does not expand or block the Phase 1 `crates/vowit` core proof-of-work build. Phase 1 `wrap` / `unwrap` continue to require exact JSON `null` for `biomarker_ext`.
 
-- **Advisory factor only.** `biomarker_ext` lives inside `T2` ciphertext. It never appears in public trailers, `refs/notes/vowit`, outer `vowit-t2-env-v1`, or CI logs. It is never a KDF input, hard unlock factor, or sole trust factor. Biomarker readings are noisy, drift with illness, stress, and age, and cannot be rotated if leaked.
-- **Two inputs, coarse bands only.** Zero floats. No raw time series. No diagnoses.
-  - *Live biomarkers:* wearable or fitness-app snapshot freshness and a coarse status band.
-  - *Learned biomarkers:* on-device personal baseline/drift model. Local-only, matching the ensembly local-model-layer policy of localhost inference and no cloud fallback without an explicit owner yes.
-- **Placeholder shape for Phase 2 review** (not accepted by v1 `wrap`):
+Advisory factor only. `biomarker_ext` lives inside `T2` ciphertext. It is never a KDF input, hard unlock factor, or sole trust factor. Readings are noisy, drift with illness, stress, and age, and cannot be rotated if leaked. Wearable and app exports remain spoofable software inputs under the `malware-as-user` limit.
+
+Two inputs, coarse bands only. Zero floats. No raw time series. No diagnoses. No exact capture timestamps or wear-gap durations inside `biomarker_ext`.
+
+- *Live biomarkers:* wearable or fitness-app snapshot freshness bucket.
+- *Learned biomarkers:* on-device personal baseline/drift model.
+
+Placeholder shape for Phase 2 review (not accepted by v1 `wrap`):
 
 ```json
 {"baseline_match_band":"match","ext_version":"vowit-bio-ext-v1","live_freshness_band":"fresh","model_version_sha256":null,"source_class":"wearable"}
 ```
 
-Allowed enums: `source_class` is `"wearable"` | `"fitness-app"` | `"manual-band"`; `live_freshness_band` is `"fresh"` | `"stale"` | `"unavailable"`; `baseline_match_band` is `"match"` | `"mild_drift"` | `"strong_drift"` | `"unavailable"`; `model_version_sha256` is 64 lowercase hex or `null`. Keys in the example above are shown in canonical sorted order.
+Allowed enums: `source_class` is `"wearable"` | `"fitness-app"` | `"manual-band"`; `live_freshness_band` is `"fresh"` | `"stale"` | `"absent"`; `baseline_match_band` is `"match"` | `"mild_drift"` | `"strong_drift"` | `"absent"`; `model_version_sha256` is 64 lowercase hex or `null`. Keys in the example above are shown in canonical sorted order.
 
-- **Fail soft in Phase 2.** Missing, stale, or drifted readings emit `HOLD` or confidence notes in the Phase 2 private verifier. They never hard-block commits.
-- **GDPR special-category data (Article 9) and `malware-as-user`.** Wearable and app exports remain software inputs on the host. They are spoofable and are not cryptographic proof of human presence. PLSI Privacy Guard review is required before any Phase 2 build reads real data of this class.
-- **Schema isolation.** The extension lives strictly inside `vowit`'s own `T2` payload. Zero coupling to `ensembly-localmodel` or `ensembly-bundle`.
+### Condition 1. GDPR Art. 9 (Sweden/EU + *Dataskyddslagen* SFS 2018:218)
 
-Phase 1 `wrap` / `unwrap` continue to require `biomarker_ext: null`.
+Wearable/fitness readings and inferred baseline/drift states remain pseudonymised special-category health data. They are not anonymous. The household exemption does not apply once the data touches shared/public repos, CI, multi-host systems, or external backups.
+
+- Separate, unbundled, revocable, off-by-default opt-in per host and source
+- Owner `self`-only; never family, other, patient, or sample
+- Zero employer or employment-compliance use (*Dataskyddslagen* 3 kap. 2 § / Art. 9(2)(b))
+- Explicit TTLs for live snapshots and learned-baseline state
+- Zero raw wearable time series in git, `vowit` envelopes, or `T3` packs
+
+### Condition 2. Art. 17 erasure and crypto-shredding
+
+Sealing `biomarker_ext` under the 1-year `kem_key_id` breaks selective erasure and leaves old ciphertexts in `T3`/escrow. Phase 2 MUST either:
+
+- (a) keep `biomarker_ext` strictly host-local and out of `T3`/git history, OR
+- (b) seal it under a separate, short-lived, rotatable biomarker DEK excluded from `T3` backups, offline root escrow, and Shamir shards, so destroying that DEK crypto-shreds past biomarker fields without breaking commit provenance.
+
+Also required: a local erasure log/tombstone to prevent restore resurrection, and purging learned baseline model weights/stats on erasure. Those weights memorize personal baselines and are Art. 9 data.
+
+### Condition 3. No public side channels
+
+Zero biomarker presence/state or soft `HOLD` in public trailers, `refs/notes/vowit`, outer `vowit-t2-env-v1`, `Provenance-Version`, `sig_version`, `alg_id`, or public CI check statuses/conclusions/logs/merge gates. Soft `HOLD` / confidence notes run strictly in an offline/private local verifier. Use constant-length padded ciphertext (§4.2). Use coarse freshness buckets only (`"fresh"` | `"stale"` | `"absent"`). Zero plaintext `biomarker_ext` hash in public commitments. Owner-only `T2` decryption keys.
+
+Missing, stale, or drifted readings fail soft in that private verifier. They never hard-block commits and never surface on public CI.
+
+### Condition 4. Hard-lock `cloud = Never` and isolate storage
+
+- Hard-lock **`cloud = Never`** inside `vowit`. No `AskEach` / `KeepExisting` fallback. Any future cloud egress requires separate PLSI Privacy Guard `controller/egress` approval.
+- Do not route health data through `ensembly-localmodel`, tailnet forwarding, or the shared bot computer. Zero health `input_ref` / timestamps / confidence logged to `calls.jsonl` or `Q9` backups.
+- Dedicated host-local loopback-only (`127.0.0.1`) runtime on the same device as the wearable export. `0600` encrypted host-local model weights, never in git, agent workspace checkouts, cloud agents, or CI. Synthetic fixtures only in tests.
+- Separate from the PLSI health store: never read PLSI instance directories or write PLSI `events.jsonl`. Any future shared feed uses a one-way owner-approved coarse snapshot emitter only. Zero outbound network egress.
+- Schema isolation: lives strictly inside `vowit`'s own `T2` payload. Zero coupling to `ensembly-localmodel` or `ensembly-bundle`.
 
 ---
 
@@ -471,11 +518,12 @@ These tests land with the crate, not with this spec pull request. Golden vectors
 2. Note transplanted to another commit (changed tree, parent order, or message) fails verification.
 3. Tampered `ciphertext_sha256`, tampered `Ed25519` sig, or tampered `ML-DSA-65` sig fails verification (AND-combiner).
 4. Tampered `kem_key_id` or `encapsulated_key_b64` fails `unwrap` GCM AAD check.
-5. Redaction lint catches fixtures containing `/home/<example>`, a `100.x` CGNAT address, `.ts.net`, or raw session/hostname patterns in trailers or notes.
+5. Redaction lint catches fixtures containing `/home/<example>`, a `100.x` CGNAT address, a tailnet DNS suffix, raw session/hostname patterns, or biomarker/health-key patterns in trailers or notes.
 6. Round-trip `wrap` → `unwrap` reproduces exact `vowit-meta-v1` bytes.
 7. `verify --mode hold` flags unsigned/invalid commits without falsely returning `PASS`; `--mode enforce` exits non-zero.
 8. Deterministic committed golden test vectors (clearly marked test-only ephemeral keys).
-9. `wrap` rejects non-null `biomarker_ext` in v1 (fail closed until Phase 2 privacy review).
+9. Negative golden test vectors for `biomarker_ext`: omitted key, `""`, `"null"`, `{}`, `"ok"`, `1.0`, `[]`, `false`, `0`, and an extra unknown sibling key such as `biomarkers`. Both `wrap` and `unwrap` fail closed. Error output is non-echoing (rule and field path only).
+10. Constant-length padding check: `vowit-t2-env-v1.bytes == 1040` for standard v1 metadata.
 
 `hold` mode: unsigned commit → `HOLD` + exit `0`. Invalid signature → `FAIL` + exit `0`. `enforce` mode: `HOLD` or `FAIL` → non-zero exit.
 
@@ -484,6 +532,8 @@ These tests land with the crate, not with this spec pull request. Golden vectors
 ## Appendix A. Canonical field order (sorted keys)
 
 `vowit-meta-v1`: `agent_class`, `biomarker_ext`, `coarse_region`, `exec_env`, `harness`, `harness_bin_sha256`, `harness_version`, `host_alias`, `iana_tz`, `input_ref_sha256`, `receipt_id`, `schema_version`, `session_id`, `timestamp_utc`
+
+Phase 1: `biomarker_ext` MUST be exact JSON `null`. Omitted key, `""`, `"null"`, `{}`, `[]`, `0`, `false`, floats, and unknown sibling keys are rejected.
 
 `vowit-t2-env-v1`: `bytes`, `ciphertext_b64`, `ciphertext_sha256`, `encapsulated_key_b64`, `encryption_scheme`, `kem_key_id`, `nonce_b64`, `schema_version`
 

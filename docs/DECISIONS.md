@@ -487,11 +487,11 @@ Lab / niche candidates (not v1 build):
 
 **Precision notes:** `SLH-DSA-128s` pk is 32 B < `SHRINCS` 48 B for pubkey-only pins. `SHRINCS` stateless fallback 5,825 B > `ML-DSA-65` 5,261 B. Production offline root stays deferred to FIPS 205 `SLH-DSA`. PR `#136` `T3` anchor spec is unchanged.
 
-### Phase 2 extension: live & learned biomarkers (deferred)
+### Phase 2 extension: live & learned biomarkers (blocked)
 
-- Optional `biomarker_ext` sits only inside `vowit` `T2` ciphertext (`vowit-bio-ext-v1`). Phase 1 requires `null`; `wrap` / `unwrap` fail closed on non-null until PLSI Privacy Guard review.
-- Advisory factor only: never a public trailer, note, outer envelope field, CI log line, KDF input, hard unlock factor, or sole trust factor.
-- Phase 2 inputs are coarse bands/enums for live wearable or fitness-app freshness and an on-device learned baseline. Zero floats, raw series, or diagnoses. Learned models stay local-only, with zero cloud fallback without explicit owner yes.
-- Missing, stale, or drifted readings fail soft (`HOLD` / confidence notes). They do not hard-block commits. Host-side exports remain spoofable software inputs under the `malware-as-user` limit, and GDPR Article 9 review is required before real reads.
-- Deferred behind Phase 1 `crates/vowit` core proof-of-work and PLSI Privacy Guard review. Zero coupling to `ensembly-localmodel` or `ensembly-bundle`. Spec: [vowit/SPEC.md](../vowit/SPEC.md) §11.
+- PLSI Privacy Guard: Phase 1 `PASS-WITH-CONDITIONS`; Phase 2 **blocked** until conditions below are verified in code + tests and reviewed again. Phase 1 keeps `biomarker_ext` as exact JSON `null`, with zero biomarker CLI flags, env vars, readers, or health-data dependencies. Spec: [vowit/SPEC.md](../vowit/SPEC.md) §11.
+- GDPR Art. 9 (Sweden/EU + *Dataskyddslagen* SFS 2018:218): wearable/fitness readings and inferred baseline/drift states stay pseudonymised special-category data. Require separate, unbundled, revocable, off-by-default opt-in per host and source; owner `self`-only; zero employment-compliance use; explicit TTLs; zero raw wearable time series in git, envelopes, or `T3` packs.
+- Art. 17: do not seal biomarker fields under the 1-year `kem_key_id` if that leaves unerased `T3`/escrow copies. Phase 2 must keep `biomarker_ext` host-local and out of `T3`/git, or seal it under a separate short-lived rotatable DEK excluded from `T3`, offline root escrow, and Shamir shards, plus a local erasure tombstone and purged learned weights.
+- No public side channels: zero biomarker presence/state or soft `HOLD` in trailers, notes, outer envelopes, version/`alg_id` fields, or public CI statuses/logs/merge gates. Constant-length padded ciphertext. Coarse freshness buckets only. Owner-only `T2` keys.
+- Hard-lock `cloud = Never` inside `vowit` (no `AskEach` / `KeepExisting` fallback). No routing through `ensembly-localmodel`, tailnet forwarding, or the shared bot computer. Loopback-only host-local runtime, `0600` encrypted local weights, synthetic test fixtures only, and no PLSI store reads/writes.
 
