@@ -6,6 +6,7 @@ The tables are the router. These tests name the failures the check must catch.
 import importlib.util
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -114,11 +115,25 @@ class ValidateTablesTest(unittest.TestCase):
         findings = check.validate_tables(check.MIN_SCHEMA, tables)
         self.assertTrue(any(item.startswith("overlapping-triggers:") for item in findings))
 
-    def test_intent_pattern_subset_is_flagged(self):
+    def test_intent_pattern_subset_is_allowed(self):
         tables = base_tables()
         tables["entries"].append(
             {
                 "intent_pattern": "shrink context now",
+                "forest": "context",
+                "entry_skill": "ai-optimization",
+                "status": "active",
+                "origin": "seed",
+            }
+        )
+        findings = check.validate_tables(check.MIN_SCHEMA, tables)
+        self.assertFalse(any(item.startswith("overlapping-triggers:") for item in findings))
+
+    def test_same_intent_tokens_are_flagged(self):
+        tables = base_tables()
+        tables["entries"].append(
+            {
+                "intent_pattern": "context shrink",
                 "forest": "context",
                 "entry_skill": "ai-optimization",
                 "status": "active",
@@ -328,8 +343,8 @@ class RefreshCommandTest(unittest.TestCase):
         with redirect_stdout(first):
             code = self._refresh()
         self.assertEqual(code, 0)
-        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
-        guard_text = guards.read_text(encoding="utf-8")
+        index = (self.data / "user" / "index" / "skills.tsv").read_text(encoding="utf-8")
+        guard_text = (self.data / "user" / "rules" / "guards.tsv").read_text(encoding="utf-8")
         self.assertIn("plain-note\tcursor\tinstalled\tplain-note/SKILL.md\t", index)
         self.assertIn("linked-note\tcursor\tinstalled\tlinked-note/SKILL.md\t", index)
         self.assertIn("Follow the link.", index)
@@ -360,12 +375,13 @@ class RefreshCommandTest(unittest.TestCase):
             {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()},
         )
         self.assertEqual(check.index_hash_findings(self.data), [])
+        self.assertEqual(check.user_index_hash_findings(self.data / "user"), [])
 
     def test_refresh_keeps_the_other_source(self):
         self._write_skill(self.skills / "plain-note", "plain-note", "Write one plain note.")
         self.assertEqual(self._refresh(["--source", "pinned"]), 0)
         self.assertEqual(self._refresh(["--source", "installed"]), 0)
-        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
+        index = (self.data / "user" / "index" / "skills.tsv").read_text(encoding="utf-8")
         self.assertIn("plain-note\tcursor\tpinned\t", index)
         self.assertIn("plain-note\tcursor\tinstalled\t", index)
 
@@ -511,6 +527,79 @@ class RootTest(unittest.TestCase):
             findings = check.validate_root(root)
             self.assertTrue(any(item.startswith("bad-hash:") for item in findings))
 
+    def test_missing_schema_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            (root / "rules" / "schema.json").unlink()
+            self.assertEqual(
+                check.validate_root(root),
+                ["missing-file: rules/schema.json"],
+            )
+
+    def test_bad_schema_columns_and_file_are_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            schema_path = root / "rules" / "schema.json"
+            schema = json.loads(schema_path.read_text(encoding="utf-8"))
+            schema["tables"]["skills"]["columns"] = ["id"]
+            schema["tables"]["forests"]["file"] = "rules/other.tsv"
+            schema_path.write_text(json.dumps(schema), encoding="utf-8")
+            findings = check.validate_root(root)
+            self.assertIn("bad-schema: skills", findings)
+            self.assertIn("bad-schema: forests file", findings)
+
+    def test_missing_table_and_bad_row_are_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            (root / "rules" / "guards.tsv").unlink()
+            (root / "index" / "skills.tsv").write_text("id\tharness\n", encoding="utf-8")
+            findings = check.validate_root(root)
+            self.assertIn("missing-file: rules/guards.tsv", findings)
+            self.assertTrue(any(item.startswith("bad-row: index/skills.tsv:") for item in findings))
+
+    def test_missing_reference_skill_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            skill = root / "reference" / "skills" / "liturgy-workflow" / "SKILL.md"
+            skill.unlink()
+            findings = check.validate_root(root)
+            self.assertIn(
+                "missing-file: reference/skills/liturgy-workflow/SKILL.md",
+                findings,
+            )
+
+    def test_last_decision_record_is_validated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            (root / "index" / "last-decision.json").write_text(
+                json.dumps({"kind": "nope"}),
+                encoding="utf-8",
+            )
+            findings = check.validate_root(root)
+            self.assertTrue(any(item.startswith("bad-record:") for item in findings))
+
+    def test_user_layer_bad_rows_are_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            user = root / "user"
+            (user / "index").mkdir(parents=True)
+            (user / "rules").mkdir(parents=True)
+            for rel in (
+                "index/skills.tsv",
+                "rules/forests.tsv",
+                "rules/entries.tsv",
+                "rules/next.tsv",
+                "rules/guards.tsv",
+            ):
+                (user / rel).write_text((root / rel).read_text(encoding="utf-8"), encoding="utf-8")
+            digest = check.routing_index_hash(user)
+            (user / "index" / "index_hash").write_text(digest + "\n", encoding="utf-8")
+            (user / "rules" / "selection.tsv").write_text("skill\tsource\n", encoding="utf-8")
+            findings = check.validate_root(root)
+            self.assertTrue(
+                any(item.startswith("bad-row: user rules/selection.tsv:") for item in findings)
+            )
+
     def test_default_skill_names_the_project_init_contract(self):
         skill = (
             ROOT / "reference" / "skills" / "liturgy-workflow" / "SKILL.md"
@@ -599,8 +688,8 @@ class LabeledRefreshTest(unittest.TestCase):
         with redirect_stdout(first):
             code = check.main(argv)
         self.assertEqual(code, 0, first.getvalue())
-        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
-        selection = (self.data / "rules" / "selection.tsv").read_text(encoding="utf-8")
+        index = (self.data / "user" / "index" / "skills.tsv").read_text(encoding="utf-8")
+        selection = (self.data / "user" / "rules" / "selection.tsv").read_text(encoding="utf-8")
         self.assertIn("note-route\tcursor\tuser\t", index)
         self.assertIn("note-route\tcursor\town-plugin\t", index)
         self.assertIn("count-lines\tcursor\tmarketplace\t", index)
@@ -616,8 +705,10 @@ class LabeledRefreshTest(unittest.TestCase):
         self.assertIn("port blocked: license", selection)
         self.assertNotIn("/home/", index)
         self.assertNotIn("/home/", selection)
-        port = self.data / "ported" / "count-lines" / "count_lines.py"
+        port = self.data / "user" / "ported" / "count-lines" / "count_lines.py"
         self.assertTrue(port.is_file())
+        self.assertFalse((self.data / "ported" / "count-lines").exists())
+        self.assertFalse((self.data / "user" / "ported" / "measure-lines").exists())
         self.assertFalse((self.data / "ported" / "measure-lines").exists())
         spec = importlib.util.spec_from_file_location("count_lines", port)
         module = importlib.util.module_from_spec(spec)
@@ -634,6 +725,11 @@ class LabeledRefreshTest(unittest.TestCase):
             {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()},
         )
         self.assertEqual(check.index_hash_findings(self.data), [])
+        self.assertEqual(check.user_index_hash_findings(self.data / "user"), [])
+        self.assertEqual(
+            (self.data / "index" / "skills.tsv").read_bytes(),
+            (ROOT / "index" / "skills.tsv").read_bytes(),
+        )
 
     def test_a_missing_root_is_named_and_not_invented(self):
         argv = [
@@ -651,14 +747,18 @@ class LabeledRefreshTest(unittest.TestCase):
                 code = check.main(argv)
         self.assertEqual(code, 0)
         self.assertIn("missing-root: claude-user", err.getvalue())
-        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
+        index = (self.data / "user" / "index" / "skills.tsv").read_text(encoding="utf-8")
         self.assertNotIn("claude-user/", index)
         self.assertEqual(check.index_hash_findings(self.data), [])
 
 
 def copy_liturgy(tmp):
     dest = Path(tmp) / "liturgy"
-    shutil.copytree(ROOT, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    shutil.copytree(
+        ROOT,
+        dest,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "user"),
+    )
     return dest
 
 
@@ -725,7 +825,7 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(record["entry"], "liturgy-workflow")
         self.assertEqual(record["walk"], ["liturgy-workflow"])
         self.assertEqual(record["host"], "laptop-1")
-        stored = (ROOT / "index" / "index_hash").read_text(encoding="utf-8").strip()
+        stored = check.stored_index_hash(ROOT)
         self.assertEqual(record["index_hash"], stored)
         self.assertEqual(err.getvalue(), "")
         self.assertNotIn("fallback", record)
@@ -848,8 +948,8 @@ class AgentPluginsRefreshTest(unittest.TestCase):
     def test_root_manifest_name_license_and_hooks_line(self):
         code, out, err = self._refresh()
         self.assertEqual(code, 0, out + err)
-        index = (self.data / "index" / "skills.tsv").read_text(encoding="utf-8")
-        selection = (self.data / "rules" / "selection.tsv").read_text(encoding="utf-8")
+        index = (self.data / "user" / "index" / "skills.tsv").read_text(encoding="utf-8")
+        selection = (self.data / "user" / "rules" / "selection.tsv").read_text(encoding="utf-8")
         self.assertEqual(
             index.splitlines()[0],
             "id\tharness\tsource\tpath\tdescription\ttriggers\tcontent_hash",
@@ -869,8 +969,9 @@ class AgentPluginsRefreshTest(unittest.TestCase):
             "convert\tscript\tported/plain-route\t",
             selection,
         )
-        port = self.data / "ported" / "plain-route" / "plain_route.py"
+        port = self.data / "user" / "ported" / "plain-route" / "plain_route.py"
         self.assertTrue(port.is_file())
+        self.assertFalse((self.data / "ported" / "plain-route").exists())
         spec = importlib.util.spec_from_file_location("plain_route", port)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -883,6 +984,7 @@ class AgentPluginsRefreshTest(unittest.TestCase):
         self.assertIn("sealed-note\tmarketplace\tcursor\t", selection)
         self.assertIn("port blocked: license", selection)
         self.assertFalse((self.data / "ported" / "sealed-note").exists())
+        self.assertFalse((self.data / "user" / "ported" / "sealed-note").exists())
         self.assertIn(
             "rank-name\tcursor\tmarketplace\t"
             "agent-plugins-cache/marketplace/rank-name/skills/rank-name/SKILL.md\t",
@@ -896,6 +998,7 @@ class AgentPluginsRefreshTest(unittest.TestCase):
         )
         self.assertIn("port blocked: license", rank_row)
         self.assertFalse((self.data / "ported" / "rank-name").exists())
+        self.assertFalse((self.data / "user" / "ported" / "rank-name").exists())
         self.assertIn(
             "own-route\tcursor\town-plugin\t"
             "agent-plugins-cache/p10ns11y/own-route/skills/own-route/SKILL.md\t",
@@ -921,8 +1024,10 @@ class AgentPluginsRefreshTest(unittest.TestCase):
             {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()},
         )
         self.assertEqual(check.index_hash_findings(self.data), [])
+        self.assertEqual(check.user_index_hash_findings(self.data / "user"), [])
         for rel, blob in self.repo_bytes.items():
             self.assertEqual((ROOT / rel).read_bytes(), blob)
+            self.assertEqual((self.data / rel).read_bytes(), blob)
 
     def test_docs_name_root_plugin_json_and_the_hooks_line(self):
         rows = check.parse_tsv(
@@ -1106,9 +1211,9 @@ class RefreshRoutingTest(unittest.TestCase):
     def test_keep_and_convert_skills_gain_refresh_routes(self):
         code, out = self._refresh()
         self.assertEqual(code, 0, out)
-        entries = (self.data / "rules" / "entries.tsv").read_text(encoding="utf-8")
-        forests = (self.data / "rules" / "forests.tsv").read_text(encoding="utf-8")
-        nxt = (self.data / "rules" / "next.tsv").read_text(encoding="utf-8")
+        entries = (self.data / "user" / "rules" / "entries.tsv").read_text(encoding="utf-8")
+        forests = (self.data / "user" / "rules" / "forests.tsv").read_text(encoding="utf-8")
+        nxt = (self.data / "user" / "rules" / "next.tsv").read_text(encoding="utf-8")
         self.assertIn("note route\tnote-route\tnote-route\tactive\trefresh", entries)
         self.assertIn("count lines\tcount-lines\tcount-lines\tactive\trefresh", entries)
         self.assertNotIn("measure lines\t", entries)
@@ -1117,12 +1222,17 @@ class RefreshRoutingTest(unittest.TestCase):
         self.assertIn("note-route\tsummit\tstop\tactive\trefresh", nxt)
         self.assertIn("count-lines\tsummit\tstop\tactive\trefresh", nxt)
         self.assertEqual(check.index_hash_findings(self.data), [])
+        self.assertEqual(check.user_index_hash_findings(self.data / "user"), [])
 
     def test_hand_rows_stay_untouched_after_refresh(self):
         code, out = self._refresh()
         self.assertEqual(code, 0, out)
-        entries = (self.data / "rules" / "entries.tsv").read_text(encoding="utf-8").splitlines()
-        forests = (self.data / "rules" / "forests.tsv").read_text(encoding="utf-8").splitlines()
+        entries = (self.data / "user" / "rules" / "entries.tsv").read_text(encoding="utf-8").splitlines()
+        forests = (self.data / "user" / "rules" / "forests.tsv").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            (self.data / "rules" / "entries.tsv").read_bytes(),
+            (ROOT / "rules" / "entries.tsv").read_bytes(),
+        )
         for line in self.hand_entries:
             self.assertIn(line, entries)
         for line in self.hand_forests:
@@ -1199,13 +1309,13 @@ class LabeledPathDedupeTest(unittest.TestCase):
                 findings,
             )
             self.assertEqual(findings, [])
-            index = (data / "index" / "skills.tsv").read_text(encoding="utf-8")
+            index = (data / "user" / "index" / "skills.tsv").read_text(encoding="utf-8")
             labeled = (
                 "cursor-plugin-cache/marketplace/count-lines/"
                 "skills/count-lines/SKILL.md"
             )
             self.assertEqual(index.count(labeled), 1)
-            selection = (data / "rules" / "selection.tsv").read_text(encoding="utf-8")
+            selection = (data / "user" / "rules" / "selection.tsv").read_text(encoding="utf-8")
             self.assertEqual(
                 selection.count(
                     "count-lines\tmarketplace\tcursor\t"
@@ -1250,6 +1360,467 @@ class VerifyOverlayWarningTest(unittest.TestCase):
             )
         self.assertNotIn("manifest-only", out.getvalue())
         self.assertIn(code, (0, 1))
+
+
+class HarvestSubsetOverlapTest(unittest.TestCase):
+    def test_harvest_keeps_its_own_entry_beside_the_longer_pattern(self):
+        forests = [
+            {
+                "forest": "cursor-transcript-harvest",
+                "entry_skill": "cursor-transcript-harvest",
+                "purpose": "Route intents that name cursor-transcript-harvest.",
+                "summit_proof": "The walk names cursor-transcript-harvest.",
+                "status": "active",
+                "origin": "refresh",
+            }
+        ]
+        entries = [
+            {
+                "intent_pattern": "cursor transcript harvest",
+                "forest": "cursor-transcript-harvest",
+                "entry_skill": "cursor-transcript-harvest",
+                "status": "active",
+                "origin": "refresh",
+            }
+        ]
+        next_rows = [
+            {
+                "from_skill": "cursor-transcript-harvest",
+                "condition": "summit",
+                "to_skill": "stop",
+                "status": "active",
+                "origin": "refresh",
+            }
+        ]
+        forests, entries, next_rows = check.sync_refresh_routes(
+            forests,
+            entries,
+            next_rows,
+            {"harvest", "cursor-transcript-harvest"},
+        )
+        patterns = {row["intent_pattern"]: row["entry_skill"] for row in entries}
+        self.assertEqual(patterns["harvest"], "harvest")
+        self.assertEqual(patterns["cursor transcript harvest"], "cursor-transcript-harvest")
+        tables = base_tables()
+        tables["skills"].extend(
+            [
+                row_skill("harvest"),
+                row_skill("cursor-transcript-harvest"),
+            ]
+        )
+        tables["forests"].extend(
+            [
+                {
+                    "forest": "harvest",
+                    "entry_skill": "harvest",
+                    "purpose": "Route intents that name harvest.",
+                    "summit_proof": "The walk names harvest.",
+                    "status": "active",
+                    "origin": "refresh",
+                },
+                {
+                    "forest": "cursor-transcript-harvest",
+                    "entry_skill": "cursor-transcript-harvest",
+                    "purpose": "Route intents that name cursor-transcript-harvest.",
+                    "summit_proof": "The walk names cursor-transcript-harvest.",
+                    "status": "active",
+                    "origin": "refresh",
+                },
+            ]
+        )
+        tables["entries"].extend(
+            [
+                {
+                    "intent_pattern": "harvest",
+                    "forest": "harvest",
+                    "entry_skill": "harvest",
+                    "status": "active",
+                    "origin": "refresh",
+                },
+                {
+                    "intent_pattern": "cursor transcript harvest",
+                    "forest": "cursor-transcript-harvest",
+                    "entry_skill": "cursor-transcript-harvest",
+                    "status": "active",
+                    "origin": "refresh",
+                },
+            ]
+        )
+        tables["next"].extend(
+            [
+                {
+                    "from_skill": "harvest",
+                    "condition": "summit",
+                    "to_skill": "stop",
+                    "status": "active",
+                    "origin": "refresh",
+                },
+                {
+                    "from_skill": "cursor-transcript-harvest",
+                    "condition": "summit",
+                    "to_skill": "stop",
+                    "status": "active",
+                    "origin": "refresh",
+                },
+            ]
+        )
+        findings = check.validate_tables(check.MIN_SCHEMA, tables)
+        self.assertFalse(
+            any(item.startswith("overlapping-triggers:") for item in findings),
+            findings,
+        )
+        short, short_how = check.route_intent(tables, "harvest", "ab" * 32, "laptop-1")
+        long, long_how = check.route_intent(
+            tables, "cursor transcript harvest", "ab" * 32, "laptop-1"
+        )
+        self.assertEqual(short_how, "match")
+        self.assertEqual(short["entry"], "harvest")
+        self.assertEqual(long_how, "match")
+        self.assertEqual(long["entry"], "cursor-transcript-harvest")
+
+    def test_labeled_refresh_writes_a_harvest_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = copy_liturgy(tmp)
+            (data / "rules" / "active-work.tsv").write_text(
+                "work\nharvest\ncursor transcript harvest\n",
+                encoding="utf-8",
+            )
+            user = Path(tmp) / "user-skills"
+            for skill_id, description in (
+                (
+                    "harvest",
+                    "Turn one block of evidence into a shared state row after the work.",
+                ),
+                (
+                    "cursor-transcript-harvest",
+                    "Harvest one cursor transcript into a shared state row after the work.",
+                ),
+            ):
+                skill = user / skill_id
+                skill.mkdir(parents=True)
+                (skill / "SKILL.md").write_text(
+                    "---\n"
+                    f"name: {skill_id}\n"
+                    f"description: {description}\n"
+                    "---\n\n"
+                    "1. Read the evidence.\n"
+                    "2. Write one row.\n",
+                    encoding="utf-8",
+                )
+            argv = [
+                "refresh",
+                "--data",
+                str(data),
+                "--root",
+                f"cursor-user={user}",
+            ]
+            out = StringIO()
+            with redirect_stdout(out):
+                code = check.main(argv)
+            self.assertEqual(code, 0, out.getvalue())
+            entries = (data / "user" / "rules" / "entries.tsv").read_text(encoding="utf-8")
+            self.assertIn("harvest\tharvest\tharvest\tactive\trefresh", entries)
+            self.assertIn(
+                "cursor transcript harvest\tcursor-transcript-harvest\t"
+                "cursor-transcript-harvest\tactive\trefresh",
+                entries,
+            )
+            self.assertEqual(check.validate_root(data), [])
+            short = StringIO()
+            with redirect_stdout(short):
+                short_code = check.main(
+                    [
+                        "route",
+                        "--intent",
+                        "harvest",
+                        "--host",
+                        "laptop-1",
+                        "--data",
+                        str(data),
+                    ]
+                )
+            self.assertEqual(short_code, 0, short.getvalue())
+            self.assertEqual(json.loads(short.getvalue())["entry"], "harvest")
+            long = StringIO()
+            with redirect_stdout(long):
+                long_code = check.main(
+                    [
+                        "route",
+                        "--intent",
+                        "cursor transcript harvest",
+                        "--host",
+                        "laptop-1",
+                        "--data",
+                        str(data),
+                    ]
+                )
+            self.assertEqual(long_code, 0, long.getvalue())
+            self.assertEqual(
+                json.loads(long.getvalue())["entry"], "cursor-transcript-harvest"
+            )
+
+
+SHIPPED_REFRESH_FILES = (
+    "index/skills.tsv",
+    "index/index_hash",
+    "rules/selection.tsv",
+    "rules/entries.tsv",
+    "rules/forests.tsv",
+    "rules/next.tsv",
+    "rules/guards.tsv",
+)
+
+
+def shipped_bytes(root):
+    return {rel: (Path(root) / rel).read_bytes() for rel in SHIPPED_REFRESH_FILES}
+
+
+class UserLayerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = copy_liturgy(self.tmp.name)
+        (self.data / "rules" / "active-work.tsv").write_text(
+            "work\nnote route\ncount lines\n",
+            encoding="utf-8",
+        )
+        self.user_skills = ROOT / "fixtures" / "cursor-user"
+        self.cache = Path(self.tmp.name) / "cache"
+        shutil.copytree(ROOT / "fixtures" / "cursor-plugin-cache", self.cache)
+        self.before = shipped_bytes(self.data)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _refresh(self, extra=None, env=None):
+        argv = [
+            "refresh",
+            "--data",
+            str(self.data),
+            "--root",
+            f"cursor-user={self.user_skills}",
+            "--root",
+            f"cursor-plugin-cache={self.cache}",
+        ]
+        if extra:
+            argv.extend(extra)
+        out = StringIO()
+        err = StringIO()
+        old = os.environ.get("LITURGY_USER_DIR")
+        try:
+            if env is None:
+                os.environ.pop("LITURGY_USER_DIR", None)
+            else:
+                os.environ["LITURGY_USER_DIR"] = env
+            with redirect_stdout(out), redirect_stderr(err):
+                code = check.main(argv)
+        finally:
+            if old is None:
+                os.environ.pop("LITURGY_USER_DIR", None)
+            else:
+                os.environ["LITURGY_USER_DIR"] = old
+        return code, out.getvalue(), err.getvalue()
+
+    def test_refresh_writes_only_the_user_layer(self):
+        code, out, err = self._refresh()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(shipped_bytes(self.data), self.before)
+        user = self.data / "user"
+        self.assertTrue((user / "index" / "skills.tsv").is_file())
+        self.assertTrue((user / "index" / "index_hash").is_file())
+        self.assertTrue((user / "rules" / "selection.tsv").is_file())
+        self.assertTrue((user / "rules" / "entries.tsv").is_file())
+        index = (user / "index" / "skills.tsv").read_text(encoding="utf-8")
+        self.assertIn("note-route\tcursor\tuser\t", index)
+        self.assertTrue((user / "ported" / "count-lines" / "count_lines.py").is_file())
+        self.assertFalse((self.data / "ported" / "count-lines").exists())
+        self.assertEqual(check.validate_root(self.data), [])
+        self.assertEqual(check.index_hash_findings(self.data), [])
+        self.assertEqual(check.user_index_hash_findings(user), [])
+
+    def test_second_refresh_is_empty_and_writes_nothing(self):
+        code, out, err = self._refresh()
+        self.assertEqual(code, 0, out + err)
+        files = {
+            path: path.read_bytes()
+            for path in self.data.rglob("*")
+            if path.is_file()
+        }
+        again, text, again_err = self._refresh()
+        self.assertEqual(again, 0, text + again_err)
+        self.assertEqual(text.strip(), "diff empty")
+        self.assertEqual(
+            files,
+            {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()},
+        )
+        self.assertEqual(shipped_bytes(self.data), self.before)
+
+    def test_loaders_use_shipped_tables_when_the_user_layer_is_absent(self):
+        self.assertEqual(check.validate_root(self.data), [])
+        route = StringIO()
+        with redirect_stdout(route):
+            code = check.main(
+                [
+                    "route",
+                    "--intent",
+                    "layered verification",
+                    "--host",
+                    "laptop-1",
+                    "--data",
+                    str(self.data),
+                ]
+            )
+        self.assertEqual(code, 0, route.getvalue())
+        self.assertEqual(json.loads(route.getvalue())["entry"], "liturgy-workflow")
+        graph = StringIO()
+        with redirect_stdout(graph):
+            graph_code = check.main(["export-graph", "--data", str(self.data)])
+        self.assertEqual(graph_code, 0, graph.getvalue())
+        payload = json.loads(graph.getvalue())
+        self.assertFalse(any(item["entry_skill"] == "note-route" for item in payload["forests"]))
+        ablate = StringIO()
+        with redirect_stdout(ablate):
+            ablate_code = check.main(
+                [
+                    "ablate",
+                    "--intent",
+                    "layered verification",
+                    "--drop-entry",
+                    "layered verification",
+                    "--data",
+                    str(self.data),
+                ]
+            )
+        self.assertEqual(ablate_code, 0, ablate.getvalue())
+
+    def test_loaders_layer_user_tables_when_present(self):
+        code, out, err = self._refresh()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(check.validate_root(self.data), [])
+        check_out = StringIO()
+        with redirect_stdout(check_out):
+            check_code = check.main(["--data", str(self.data)])
+        self.assertEqual(check_code, 0, check_out.getvalue())
+        self.assertIn("findings 0", check_out.getvalue())
+        route = StringIO()
+        with redirect_stdout(route):
+            route_code = check.main(
+                [
+                    "route",
+                    "--intent",
+                    "note route",
+                    "--host",
+                    "laptop-1",
+                    "--data",
+                    str(self.data),
+                ]
+            )
+        self.assertEqual(route_code, 0, route.getvalue())
+        record = json.loads(route.getvalue())
+        self.assertEqual(record["entry"], "note-route")
+        stored = (self.data / "user" / "index" / "index_hash").read_text(encoding="utf-8").strip()
+        self.assertEqual(record["index_hash"], stored)
+        graph = StringIO()
+        with redirect_stdout(graph):
+            graph_code = check.main(["export-graph", "--data", str(self.data)])
+        self.assertEqual(graph_code, 0, graph.getvalue())
+        payload = json.loads(graph.getvalue())
+        self.assertTrue(any(item["entry_skill"] == "note-route" for item in payload["forests"]))
+        self.assertEqual(payload["index_hash"], stored)
+        ablate = StringIO()
+        with redirect_stdout(ablate):
+            ablate_code = check.main(
+                [
+                    "ablate",
+                    "--intent",
+                    "note route",
+                    "--drop-entry",
+                    "note route",
+                    "--data",
+                    str(self.data),
+                ]
+            )
+        self.assertEqual(ablate_code, 0, ablate.getvalue())
+        report = json.loads(ablate.getvalue())
+        self.assertEqual(report["delta"], "changed")
+        self.assertEqual(report["baseline"]["record"]["entry"], "note-route")
+
+    def test_user_dir_flag_overrides_the_default_layer(self):
+        custom = Path(self.tmp.name) / "custom-user"
+        code, out, err = self._refresh(["--user-dir", str(custom)])
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(shipped_bytes(self.data), self.before)
+        self.assertFalse((self.data / "user").exists())
+        self.assertTrue((custom / "index" / "skills.tsv").is_file())
+        route = StringIO()
+        with redirect_stdout(route):
+            route_code = check.main(
+                [
+                    "route",
+                    "--intent",
+                    "note route",
+                    "--host",
+                    "laptop-1",
+                    "--data",
+                    str(self.data),
+                    "--user-dir",
+                    str(custom),
+                ]
+            )
+        self.assertEqual(route_code, 0, route.getvalue())
+        self.assertEqual(json.loads(route.getvalue())["entry"], "note-route")
+
+    def test_liturgy_user_dir_env_overrides_the_default_layer(self):
+        custom = Path(self.tmp.name) / "env-user"
+        code, out, err = self._refresh(env=str(custom))
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(shipped_bytes(self.data), self.before)
+        self.assertFalse((self.data / "user").exists())
+        self.assertTrue((custom / "rules" / "entries.tsv").is_file())
+        old = os.environ.get("LITURGY_USER_DIR")
+        try:
+            os.environ["LITURGY_USER_DIR"] = str(custom)
+            self.assertEqual(check.validate_root(self.data), [])
+            route = StringIO()
+            with redirect_stdout(route):
+                route_code = check.main(
+                    [
+                        "route",
+                        "--intent",
+                        "note route",
+                        "--host",
+                        "laptop-1",
+                        "--data",
+                        str(self.data),
+                    ]
+                )
+        finally:
+            if old is None:
+                os.environ.pop("LITURGY_USER_DIR", None)
+            else:
+                os.environ["LITURGY_USER_DIR"] = old
+        self.assertEqual(route_code, 0, route.getvalue())
+        self.assertEqual(json.loads(route.getvalue())["entry"], "note-route")
+
+    def test_user_dir_flag_beats_the_env_var(self):
+        env_dir = Path(self.tmp.name) / "env-user"
+        flag_dir = Path(self.tmp.name) / "flag-user"
+        code, out, err = self._refresh(["--user-dir", str(flag_dir)], env=str(env_dir))
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue((flag_dir / "index" / "skills.tsv").is_file())
+        self.assertFalse(env_dir.exists())
+
+    def test_stale_user_hash_fails_the_check(self):
+        code, out, err = self._refresh()
+        self.assertEqual(code, 0, out + err)
+        hash_path = self.data / "user" / "index" / "index_hash"
+        hash_path.write_text(("0" * 64) + "\n", encoding="utf-8")
+        findings = check.validate_root(self.data)
+        self.assertIn("stale-index: user index_hash", findings)
+        self.assertEqual(check.index_hash_findings(self.data), [])
+
+    def test_gitignore_keeps_the_default_user_layer_untracked(self):
+        ignore = (ROOT.parent / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("liturgy-workflow/user/", ignore)
 
 
 if __name__ == "__main__":

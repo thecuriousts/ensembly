@@ -2,7 +2,9 @@
 
 Copy this file into the repo where you work. Run it in that harness.
 
-The command writes the index, the selection table, and a port. You do not edit an installed skill.
+The command writes the user layer. You do not edit an installed skill. You do not edit the committed tables under `index/` or `rules/`.
+
+The default user layer is `user/`. Pass `--user-dir <path>` or set `LITURGY_USER_DIR` to use another directory. `--user-dir` wins.
 
 The `reference/` folder holds the default `liturgy-workflow` skill. Read it. Do not write in it.
 
@@ -33,10 +35,10 @@ The `reference/` folder holds the default `liturgy-workflow` skill. Read it. Do 
    Why: Each label names one harness root.
 
 9. Do not write a home path, a username, or a host name.
-   Why: The index is committed. Those values do not belong in it.
+   Why: Those values do not belong in the index.
 
 10. Run `python3 check.py refresh --root <label>=<path>` once per root.
-    Why: One command scans every root and writes one result.
+    Why: One command scans every root and writes one user-layer result.
 
 11. Read `missing-root: <label>` on stderr as an absent root.
     Why: A missing directory is a fact. Do not guess its skills.
@@ -140,8 +142,8 @@ The `reference/` folder holds the default `liturgy-workflow` skill. Read it. Do 
 44. Do not copy a skill whose license is unclear.
     Why: No file under `ported/` may exist for a blocked skill.
 
-45. Write a clear port under `ported/<skill-id>/`.
-    Why: The port lives in liturgy-workflow. The installed skill stays put.
+45. Write a clear port under `user/ported/<skill-id>/`, or under `<user-dir>/ported/<skill-id>/`.
+    Why: The port stays in the user layer. The installed skill stays put. The shipped `ported/` tree stays unchanged.
 
 46. Keep the upstream license notice beside the copied script.
     Why: A clear license still requires its notice on the copy.
@@ -149,20 +151,20 @@ The `reference/` folder holds the default `liturgy-workflow` skill. Read it. Do 
 47. Add a test that runs for that port.
     Why: A port is done only when its test passes.
 
-48. Write every decision in `rules/selection.tsv`.
-    Why: The table is the record of keep, reject, convert, and blocked.
+48. Write every decision in the user-layer `rules/selection.tsv`.
+    Why: The table is the record of keep, reject, convert, and blocked. The committed selection table stays as shipped.
 
-49. For every `keep` or `convert` skill, add a `refresh` forest when that skill is not already a forest entry.
-    Why: `rules/entries.tsv` can name a forest only when `rules/forests.tsv` already has that entry skill.
+49. For every `keep` or `convert` skill, add a `refresh` forest in the user layer when that skill is not already a forest entry.
+    Why: The user-layer `rules/entries.tsv` can name a forest only when the user-layer `rules/forests.tsv` already has that entry skill.
 
-50. For every `keep` or `convert` skill, add a `refresh` row in `rules/entries.tsv`.
-    Why: The intent pattern is the skill id with hyphens turned into spaces. A later route can then match that skill.
+50. For every `keep` or `convert` skill, add a `refresh` row in the user-layer `rules/entries.tsv`.
+    Why: The intent pattern is the skill id with hyphens turned into spaces. A later route can then match that skill. A shorter pattern such as `harvest` does not collide with a longer pattern such as `cursor transcript harvest`.
 
-51. For every `keep` or `convert` skill, add a `refresh` `next` row to `stop` when that skill has no active next row.
+51. For every `keep` or `convert` skill, add a `refresh` `next` row to `stop` in the user layer when that skill has no active next row.
     Why: A new forest entry must reach stop.
 
-52. Leave every `hand` row in `rules/forests.tsv`, `rules/entries.tsv`, and `rules/next.tsv` unchanged.
-    Why: Hand rows are the operator seed. Refresh must not rewrite them.
+52. Leave every `hand` row in the user-layer `rules/forests.tsv`, `rules/entries.tsv`, and `rules/next.tsv` unchanged.
+    Why: Hand rows are the operator seed. Refresh must not rewrite them. The committed hand rows stay as shipped.
 
 53. Do not add a guard row for every indexed skill.
     Why: The seed guards stay. Hundreds of new guards would hide them.
@@ -184,13 +186,15 @@ The `reference/` folder holds the default `liturgy-workflow` skill. Read it. Do 
 
 ## Done when
 
-- `index/skills.tsv` has one row for each skill you found, plus the reference rows.
+- The committed tables under `index/` and `rules/` are byte-identical to the shipped defaults.
+- The user-layer `index/skills.tsv` has one row for each skill you found, plus the reference rows.
 - Two cache layouts that share a labeled path leave one index row and one selection row.
-- `rules/selection.tsv` has one decision and a reason for each found skill.
-- Each `keep` or `convert` skill has a `refresh` routing row in `rules/entries.tsv`, plus a matching forest and a `next` row to `stop` when those rows were missing.
+- The user-layer `rules/selection.tsv` has one decision and a reason for each found skill.
+- Each `keep` or `convert` skill has a `refresh` routing row in the user-layer `rules/entries.tsv`, plus a matching forest and a `next` row to `stop` when those rows were missing.
 - Every `hand` row is unchanged.
+- `git status` stays clean after the refresh.
 - A missing root is named and has no invented rows.
-- Each convert row has a passing test under `ported/<skill-id>/`.
+- Each convert row has a passing test under the user-layer `ported/<skill-id>/`.
 - A blocked row has the reason `port blocked: license` and no port directory.
 - A second run with no file change prints `diff empty`. A `hooks: <plugin> 1.1.0` line may follow.
 - A root `plugin.json` supplies the name and the license when `.cursor-plugin/plugin.json` is absent.
