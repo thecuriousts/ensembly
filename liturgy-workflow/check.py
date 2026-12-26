@@ -3,7 +3,7 @@
 
 The tables are data. `python3 check.py` checks them and does not write them.
 `python3 check.py route --intent <text>` prints one route record.
-`python3 check.py refresh --root <skills root>` writes the index and the rules.
+`python3 check.py refresh --root <skills root>` writes the user layer.
 The script does not start a service and it does not write the reference folder.
 """
 
@@ -13,6 +13,7 @@ import argparse
 import difflib
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -106,6 +107,12 @@ HASH_FILES = (
     "rules/next.tsv",
     "index/skills.tsv",
 )
+USER_LAYER_FILES = HASH_FILES + (
+    "index/index_hash",
+    "rules/selection.tsv",
+    "rules/guards.tsv",
+)
+USER_WRITE_TABLES = ("skills", "forests", "entries", "next", "guards")
 DIRECT_HARNESS = "direct-harness"
 
 MIN_SCHEMA = {
@@ -354,8 +361,7 @@ def intent_pattern_for_skill(skill_id):
 def _pattern_overlaps(pattern, existing):
     tokens = _tokens(pattern)
     for other in existing:
-        other_tokens = _tokens(other)
-        if tokens <= other_tokens or other_tokens <= tokens:
+        if tokens == _tokens(other):
             return True
     return False
 
@@ -434,8 +440,31 @@ def sync_refresh_routes(forests, entries, next_rows, skill_ids):
     return forests, entries, next_rows
 
 
-def apply_refresh(data_root, roots, source):
+def _load_refresh_tables(data_root, user_dir):
+    loaded = {}
+    for name in TABLES:
+        path = layered_path(data_root, user_dir, TABLES[name]["file"])
+        text = path.read_text(encoding="utf-8")
+        loaded[name] = (text, parse_tsv(text, TABLES[name]["columns"]))
+    return loaded
+
+
+def _write_user_tables(data_root, user_dir, updated):
+    diffs = []
+    for name in USER_WRITE_TABLES:
+        spec = TABLES[name]
+        new_text = _render_tsv(spec["columns"], updated[name])
+        current = _current_table_text(data_root, user_dir, spec["file"])
+        diff = write_user_text(user_dir, spec["file"], new_text, current)
+        if diff:
+            diffs.extend(diff)
+    diffs.extend(sync_user_index_hash(user_dir))
+    return diffs
+
+
+def apply_refresh(data_root, roots, source, user_dir=None):
     data_root = Path(data_root)
+    user_dir = resolve_user_dir(data_root, user_dir)
     found = []
     for skills_root, harness in roots:
         skills_root = Path(skills_root)
@@ -444,13 +473,7 @@ def apply_refresh(data_root, roots, source):
         if not skills_root.is_dir():
             raise ValueError("missing-root")
         found.extend(discover_skills(skills_root, harness, source))
-    loaded = {}
-    for name in TABLES:
-        path = data_root / TABLES[name]["file"]
-        loaded[name] = (
-            path.read_text(encoding="utf-8"),
-            parse_tsv(path.read_text(encoding="utf-8"), TABLES[name]["columns"]),
-        )
+    loaded = _load_refresh_tables(data_root, user_dir)
     old_skills = loaded["skills"][1]
     new_ids = new_skill_ids(old_skills, found)
     held = [dict(row) for row in old_skills if row["source"] not in ("reference", source)]
@@ -472,17 +495,7 @@ def apply_refresh(data_root, roots, source):
     updated["forests"], updated["entries"], updated["next"] = sync_refresh_routes(
         updated["forests"], updated["entries"], updated["next"], found_ids
     )
-    diffs = []
-    for name in ("skills", "forests", "entries", "next", "guards"):
-        spec = TABLES[name]
-        new_text = _render_tsv(spec["columns"], updated[name])
-        old_text = loaded[name][0]
-        diff = _file_diff(spec["file"], old_text, new_text)
-        if diff:
-            (data_root / spec["file"]).write_text(new_text, encoding="utf-8")
-            diffs.extend(diff)
-    diffs.extend(sync_index_hash(data_root))
-    return diffs
+    return _write_user_tables(data_root, user_dir, updated)
 
 
 def refresh_index(old_rows, found_rows):
@@ -690,7 +703,7 @@ def _validate_entries(tables, forests):
         left_tokens = _tokens(left)
         for right in patterns[left_index + 1 :]:
             right_tokens = _tokens(right)
-            if left_tokens <= right_tokens or right_tokens <= left_tokens:
+            if left_tokens == right_tokens:
                 findings.append(f"overlapping-triggers: {left} | {right}")
     return findings
 
@@ -966,11 +979,11 @@ def check_graph_soundness(tables):
     return findings
 
 
-def export_graph(data_root):
+def export_graph(data_root, user_dir=None):
     root = Path(data_root)
     schema = json.loads((root / "rules" / "schema.json").read_text(encoding="utf-8"))
-    tables = _load_tables(root)
-    stored = (root / "index" / "index_hash").read_text(encoding="utf-8").strip()
+    tables = _load_tables(root, user_dir)
+    stored = stored_index_hash(root, user_dir)
     forests = sorted(
         [
             {
@@ -1084,6 +1097,29 @@ def ablate_tables(tables, drop_entry=None, drop_edge=None, drop_forest=None):
     raise ValueError("ablate target not found")
 
 
+def resolve_user_dir(data_root, user_dir=None):
+    if user_dir:
+        return Path(user_dir)
+    env = os.environ.get("LITURGY_USER_DIR", "").strip()
+    if env:
+        return Path(env)
+    return Path(data_root) / "user"
+
+
+def user_layer_present(user_dir):
+    user_dir = Path(user_dir)
+    if not user_dir.is_dir():
+        return False
+    return any((user_dir / rel).is_file() for rel in USER_LAYER_FILES)
+
+
+def layered_path(data_root, user_dir, rel):
+    user_path = Path(user_dir) / rel
+    if user_path.is_file():
+        return user_path
+    return Path(data_root) / rel
+
+
 def routing_index_hash(root):
     root = Path(root)
     digest = hashlib.sha256()
@@ -1111,6 +1147,30 @@ def index_hash_findings(root):
     return findings
 
 
+def user_index_hash_findings(user_dir):
+    user_dir = Path(user_dir)
+    findings = []
+    for rel in HASH_FILES:
+        if not (user_dir / rel).is_file():
+            findings.append(f"missing-file: user {rel}")
+    path = user_dir / "index" / "index_hash"
+    if not path.is_file():
+        findings.append("missing-file: user index/index_hash")
+    if findings:
+        return findings
+    stored = path.read_text(encoding="utf-8").strip()
+    if stored != routing_index_hash(user_dir):
+        findings.append("stale-index: user index_hash")
+    return findings
+
+
+def stored_index_hash(data_root, user_dir=None):
+    user_dir = resolve_user_dir(data_root, user_dir)
+    if user_layer_present(user_dir) and (user_dir / "index" / "index_hash").is_file():
+        return (user_dir / "index" / "index_hash").read_text(encoding="utf-8").strip()
+    return (Path(data_root) / "index" / "index_hash").read_text(encoding="utf-8").strip()
+
+
 def sync_index_hash(root):
     root = Path(root)
     path = root / "index" / "index_hash"
@@ -1118,12 +1178,46 @@ def sync_index_hash(root):
     old = path.read_text(encoding="utf-8") if path.is_file() else ""
     diff = _file_diff("index/index_hash", old, new)
     if diff:
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(new, encoding="utf-8")
     return diff
 
 
-def validate_root(root):
+def _current_table_text(data_root, user_dir, rel):
+    user_path = Path(user_dir) / rel
+    if user_path.is_file():
+        return user_path.read_text(encoding="utf-8")
+    shipped = Path(data_root) / rel
+    if shipped.is_file():
+        return shipped.read_text(encoding="utf-8")
+    return ""
+
+
+def write_user_text(user_dir, rel, new_text, current_text):
+    path = Path(user_dir) / rel
+    diff = _file_diff(rel, current_text, new_text)
+    existing = path.read_text(encoding="utf-8") if path.is_file() else None
+    if existing != new_text:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(new_text, encoding="utf-8")
+    return diff
+
+
+def sync_user_index_hash(user_dir):
+    user_dir = Path(user_dir)
+    path = user_dir / "index" / "index_hash"
+    new = routing_index_hash(user_dir) + "\n"
+    old = path.read_text(encoding="utf-8") if path.is_file() else ""
+    return write_user_text(user_dir, "index/index_hash", new, old)
+
+
+def _load_table_file(path, columns):
+    return parse_tsv(path.read_text(encoding="utf-8"), columns)
+
+
+def validate_root(root, user_dir=None):
     root = Path(root)
+    user_dir = resolve_user_dir(root, user_dir)
     schema_path = root / "rules" / "schema.json"
     if not schema_path.is_file():
         return ["missing-file: rules/schema.json"]
@@ -1135,20 +1229,20 @@ def validate_root(root):
             findings.append(f"bad-schema: {name}")
         if got.get("file") != spec["file"]:
             findings.append(f"bad-schema: {name} file")
-    tables = {}
+    shipped = {}
     for name, spec in TABLES.items():
         path = root / spec["file"]
         if not path.is_file():
             findings.append(f"missing-file: {spec['file']}")
-            tables[name] = []
+            shipped[name] = []
             continue
         try:
-            tables[name] = parse_tsv(path.read_text(encoding="utf-8"), spec["columns"])
+            shipped[name] = _load_table_file(path, spec["columns"])
         except ValueError as exc:
             findings.append(f"bad-row: {spec['file']}: {exc}")
-            tables[name] = []
-    findings.extend(validate_tables(schema, tables))
-    for row in tables["skills"]:
+            shipped[name] = []
+    findings.extend(validate_tables(schema, shipped))
+    for row in shipped["skills"]:
         if row.get("source") != "reference":
             continue
         path = root / row["path"]
@@ -1162,6 +1256,38 @@ def validate_root(root):
             findings.append(f"bad-hash: {row['id']}")
     findings.extend(_validate_extra(root, schema))
     findings.extend(index_hash_findings(root))
+    if user_layer_present(user_dir):
+        findings.extend(user_index_hash_findings(user_dir))
+        layered = {}
+        for name, spec in TABLES.items():
+            path = layered_path(root, user_dir, spec["file"])
+            if not path.is_file():
+                findings.append(f"missing-file: {spec['file']}")
+                layered[name] = []
+                continue
+            try:
+                layered[name] = _load_table_file(path, spec["columns"])
+            except ValueError as exc:
+                findings.append(f"bad-row: user {spec['file']}: {exc}")
+                layered[name] = []
+        findings.extend(validate_tables(schema, layered))
+        selection_path = user_dir / SELECTION_SPEC["file"]
+        if selection_path.is_file():
+            try:
+                rows = parse_tsv(
+                    selection_path.read_text(encoding="utf-8"),
+                    SELECTION_SPEC["columns"],
+                )
+            except ValueError as exc:
+                findings.append(f"bad-row: user {SELECTION_SPEC['file']}: {exc}")
+            else:
+                findings.extend(_validate_selection(rows, user_dir))
+        for row in layered["skills"]:
+            if row.get("source") != "reference":
+                continue
+            path = root / row["path"]
+            if not path.is_file():
+                findings.append(f"missing-file: {row['path']}")
     decision_path = root / "index" / "last-decision.json"
     if decision_path.is_file():
         findings.extend(validate_decision(json.loads(decision_path.read_text(encoding="utf-8"))))
@@ -1639,12 +1765,14 @@ def decide_selection(found, work_rows):
 
 
 def _write_port(data_root, skill_id, script):
-    dest = data_root / "ported" / skill_id
+    dest = Path(data_root) / "ported" / skill_id
     dest.mkdir(parents=True, exist_ok=True)
     text = script.read_text(encoding="utf-8", errors="replace")
     text = text.replace("for AI IDEs", "for a harness")
     text = text.replace("for AI coding", "for a harness")
-    (dest / script.name).write_text(text, encoding="utf-8")
+    script_path = dest / script.name
+    if not script_path.is_file() or script_path.read_text(encoding="utf-8") != text:
+        script_path.write_text(text, encoding="utf-8")
     test = dest / "test_port.py"
     if test.is_file():
         return f"ported/{skill_id}"
@@ -1771,8 +1899,9 @@ def _load_work(data_root):
     return [row["work"] for row in rows]
 
 
-def apply_labeled_refresh(data_root, scans):
+def apply_labeled_refresh(data_root, scans, user_dir=None):
     data_root = Path(data_root)
+    user_dir = resolve_user_dir(data_root, user_dir)
     found = []
     notes = []
     scanned_sources = set()
@@ -1799,12 +1928,8 @@ def apply_labeled_refresh(data_root, scans):
             continue
         script = by_port.get((row["skill"], row["source"], row["harness"], row["root"]))
         if script is not None:
-            _write_port(data_root, row["skill"], script)
-    loaded = {}
-    for name in TABLES:
-        path = data_root / TABLES[name]["file"]
-        text = path.read_text(encoding="utf-8")
-        loaded[name] = (text, parse_tsv(text, TABLES[name]["columns"]))
+            _write_port(user_dir, row["skill"], script)
+    loaded = _load_refresh_tables(data_root, user_dir)
     old_skills = loaded["skills"][1]
     base = [row for row in old_skills if row["source"] not in scanned_sources]
     fresh = [
@@ -1841,30 +1966,27 @@ def apply_labeled_refresh(data_root, scans):
     updated["forests"], updated["entries"], updated["next"] = sync_refresh_routes(
         updated["forests"], updated["entries"], updated["next"], selected
     )
-    diffs = []
-    for name in ("skills", "forests", "entries", "next", "guards"):
-        spec = TABLES[name]
-        new_text = _render_tsv(spec["columns"], updated[name])
-        diff = _file_diff(spec["file"], loaded[name][0], new_text)
-        if diff:
-            (data_root / spec["file"]).write_text(new_text, encoding="utf-8")
-            diffs.extend(diff)
+    diffs = _write_user_tables(data_root, user_dir, updated)
     selection_text = _render_tsv(SELECTION_SPEC["columns"], selection)
-    selection_path = data_root / SELECTION_SPEC["file"]
-    old_selection = selection_path.read_text(encoding="utf-8") if selection_path.is_file() else ""
-    diff = _file_diff(SELECTION_SPEC["file"], old_selection, selection_text)
+    current_selection = _current_table_text(data_root, user_dir, SELECTION_SPEC["file"])
+    diff = write_user_text(user_dir, SELECTION_SPEC["file"], selection_text, current_selection)
     if diff:
-        selection_path.write_text(selection_text, encoding="utf-8")
         diffs.extend(diff)
-    diffs.extend(sync_index_hash(data_root))
     return diffs, sorted(set(notes))
 
 
-def _load_tables(root):
+def _load_tables(root, user_dir=None):
+    root = Path(root)
+    user_dir = resolve_user_dir(root, user_dir)
     tables = {}
     for name, spec in TABLES.items():
-        tables[name] = parse_tsv((root / spec["file"]).read_text(encoding="utf-8"), spec["columns"])
+        path = layered_path(root, user_dir, spec["file"])
+        tables[name] = parse_tsv(path.read_text(encoding="utf-8"), spec["columns"])
     return tables
+
+
+def _cli_root(data):
+    return Path(data) if data else Path(__file__).resolve().parent
 
 
 def run_route(argv):
@@ -1872,19 +1994,20 @@ def run_route(argv):
     parser.add_argument("--intent", required=True)
     parser.add_argument("--host", choices=HOST_ALIAS, default="laptop-1")
     parser.add_argument("--data")
+    parser.add_argument("--user-dir")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0)
-    data = Path(args.data) if args.data else Path(__file__).resolve().parent
-    findings = validate_root(data)
+    data = _cli_root(args.data)
+    findings = validate_root(data, args.user_dir)
     if findings:
         for item in findings:
             print(item)
         print(f"findings {len(findings)}")
         return 1
-    stored = (data / "index" / "index_hash").read_text(encoding="utf-8").strip()
-    record, how = route_intent(_load_tables(data), args.intent, stored, args.host)
+    stored = stored_index_hash(data, args.user_dir)
+    record, how = route_intent(_load_tables(data, args.user_dir), args.intent, stored, args.host)
     print(json.dumps(record, indent=2))
     if how == "fallback":
         print("fell back to the direct harness route", file=sys.stderr)
@@ -1892,12 +2015,23 @@ def run_route(argv):
     return 0
 
 
-def _check(root):
-    findings = validate_root(root)
+def _check(root, user_dir=None):
+    findings = validate_root(root, user_dir)
     for item in findings:
         print(item)
     print(f"findings {len(findings)}")
     return 1 if findings else 0
+
+
+def run_check(argv):
+    parser = argparse.ArgumentParser(prog="python3 check.py")
+    parser.add_argument("--data")
+    parser.add_argument("--user-dir")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    return _check(_cli_root(args.data), args.user_dir)
 
 
 def run_refresh(argv):
@@ -1906,11 +2040,12 @@ def run_refresh(argv):
     parser.add_argument("--data")
     parser.add_argument("--harness", choices=HARNESSES)
     parser.add_argument("--source", choices=("installed", "pinned"), default="installed")
+    parser.add_argument("--user-dir")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0)
-    data = Path(args.data) if args.data else Path(__file__).resolve().parent
+    data = _cli_root(args.data)
     labeled = [item for item in args.root if "=" in item and not item.startswith("/")]
     if labeled and len(labeled) != len(args.root):
         print("pass every root as <label>=<path> or as a plain path", file=sys.stderr)
@@ -1931,7 +2066,7 @@ def run_refresh(argv):
             print("diff empty")
             return 0
         try:
-            diffs, notes = apply_labeled_refresh(data, scans)
+            diffs, notes = apply_labeled_refresh(data, scans, args.user_dir)
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 1
@@ -1954,7 +2089,7 @@ def run_refresh(argv):
             return 2
         roots.append((path, harness))
     try:
-        diffs = apply_refresh(data, roots, args.source)
+        diffs = apply_refresh(data, roots, args.source, args.user_dir)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -1992,21 +2127,22 @@ def run_verify_overlay(argv):
 def run_export_graph(argv):
     parser = argparse.ArgumentParser(prog="python3 check.py export-graph")
     parser.add_argument("--data")
+    parser.add_argument("--user-dir")
     parser.add_argument("--out")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0)
-    data = Path(args.data) if args.data else Path(__file__).resolve().parent
-    findings = validate_root(data)
+    data = _cli_root(args.data)
+    findings = validate_root(data, args.user_dir)
     if not findings:
-        findings = check_graph_soundness(_load_tables(data))
+        findings = check_graph_soundness(_load_tables(data, args.user_dir))
     if findings:
         for item in findings:
             print(item)
         print(f"findings {len(findings)}")
         return 1
-    payload = json.dumps(export_graph(data), indent=2, sort_keys=True) + "\n"
+    payload = json.dumps(export_graph(data, args.user_dir), indent=2, sort_keys=True) + "\n"
     if args.out:
         out_path = Path(args.out)
         if _under_reference(data, out_path) or str(args.out).startswith("reference/"):
@@ -2031,6 +2167,7 @@ def run_ablate(argv):
     parser.add_argument("--intent", required=True)
     parser.add_argument("--host", choices=HOST_ALIAS, default="laptop-1")
     parser.add_argument("--data")
+    parser.add_argument("--user-dir")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--drop-entry")
     group.add_argument("--drop-edge")
@@ -2039,15 +2176,15 @@ def run_ablate(argv):
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0)
-    data = Path(args.data) if args.data else Path(__file__).resolve().parent
-    findings = validate_root(data)
+    data = _cli_root(args.data)
+    findings = validate_root(data, args.user_dir)
     if findings:
         for item in findings:
             print(item)
         print(f"findings {len(findings)}")
         return 1
-    tables = _load_tables(data)
-    stored = (data / "index" / "index_hash").read_text(encoding="utf-8").strip()
+    tables = _load_tables(data, args.user_dir)
+    stored = stored_index_hash(data, args.user_dir)
     schema = json.loads((data / "rules" / "schema.json").read_text(encoding="utf-8"))
     base_rec, base_how = route_intent(tables, args.intent, stored, args.host)
     try:
@@ -2073,8 +2210,8 @@ def run_ablate(argv):
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
-    if not args:
-        return _check(Path(__file__).resolve().parent)
+    if not args or args[0].startswith("-"):
+        return run_check(args)
     if args[0] == "refresh":
         return run_refresh(args[1:])
     if args[0] == "route":

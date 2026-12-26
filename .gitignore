@@ -43,6 +43,9 @@ prototype/crates/**/target/
 __pycache__/
 *.py[cod]
 
+# Liturgy user refresh layer (machine-local; shipped tables stay committed)
+liturgy-workflow/user/
+
 # Local model weights must never be committed
 *.gguf
 /actionlint
