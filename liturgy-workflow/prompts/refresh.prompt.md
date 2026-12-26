@@ -57,7 +57,7 @@ The `reference/` folder holds the default `liturgy-workflow` skill. Read it. Do 
     Why: Those publishers are the owner's plugins.
 
 17. Treat every other publisher in the plugin cache as `marketplace`.
-    Why: The rest of the cache is marketplace plugins.
+    Why: The rest of the cache is marketplace plugins. When two layouts write the same labeled path or the same selection key, keep one row.
 
 18. Read `plugin.json` at the plugin root when `.cursor-plugin/plugin.json` is absent.
     Why: An Agent Plugins 1.1 package keeps its manifest at the plugin root.
@@ -152,28 +152,43 @@ The `reference/` folder holds the default `liturgy-workflow` skill. Read it. Do 
 48. Write every decision in `rules/selection.tsv`.
     Why: The table is the record of keep, reject, convert, and blocked.
 
-49. Do not add a guard row for every indexed skill.
+49. For every `keep` or `convert` skill, add a `refresh` forest when that skill is not already a forest entry.
+    Why: `rules/entries.tsv` can name a forest only when `rules/forests.tsv` already has that entry skill.
+
+50. For every `keep` or `convert` skill, add a `refresh` row in `rules/entries.tsv`.
+    Why: The intent pattern is the skill id with hyphens turned into spaces. A later route can then match that skill.
+
+51. For every `keep` or `convert` skill, add a `refresh` `next` row to `stop` when that skill has no active next row.
+    Why: A new forest entry must reach stop.
+
+52. Leave every `hand` row in `rules/forests.tsv`, `rules/entries.tsv`, and `rules/next.tsv` unchanged.
+    Why: Hand rows are the operator seed. Refresh must not rewrite them.
+
+53. Do not add a guard row for every indexed skill.
     Why: The seed guards stay. Hundreds of new guards would hide them.
 
-50. Run the same refresh command again.
+54. Run the same refresh command again.
     Why: The second result must match the first.
 
-51. Stop when the second result differs from the first.
+55. Stop when the second result differs from the first.
     Why: A drift means the steps are unstable. A repeated hooks line is not a file change.
 
-52. Run `python3 check.py route --intent <intent> --host <alias>`.
+56. Run `python3 check.py route --intent <intent> --host <alias>`.
     Why: The checker matches the table and prints the route record. It does not walk skill descriptions.
 
-53. Store the printed JSON object when the command exits 0 or 3.
+57. Store the printed JSON object when the command exits 0 or 3.
     Why: Exit 3 means the table missed. The record names the direct harness route.
 
-54. Stop when the command exits 1.
+58. Stop when the command exits 1.
     Why: A stale index is a failed check. Do not run sha256sum and do not guess a skill.
 
 ## Done when
 
 - `index/skills.tsv` has one row for each skill you found, plus the reference rows.
+- Two cache layouts that share a labeled path leave one index row and one selection row.
 - `rules/selection.tsv` has one decision and a reason for each found skill.
+- Each `keep` or `convert` skill has a `refresh` routing row in `rules/entries.tsv`, plus a matching forest and a `next` row to `stop` when those rows were missing.
+- Every `hand` row is unchanged.
 - A missing root is named and has no invented rows.
 - Each convert row has a passing test under `ported/<skill-id>/`.
 - A blocked row has the reason `port blocked: license` and no port directory.

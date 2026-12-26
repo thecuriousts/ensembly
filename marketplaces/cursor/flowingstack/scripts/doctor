@@ -128,7 +128,7 @@ def emit_disk(row, disk, fixes):
 
 def main():
     a = argparse.ArgumentParser()
-    a.add_argument("--project", default=".", help="product repo root, not the plugin root")
+    a.add_argument("--project", default=None, help="product repo root, not the plugin root")
     a.add_argument("--plugins-dir", action="append", default=[])
     a.add_argument("--ci-status")
     a.add_argument("--disk-percent", type=float)
@@ -138,6 +138,18 @@ def main():
     o = a.parse_args()
     if o.rails:
         return rails.run(o.offline)
+    omitted = o.project is None
+    if omitted:
+        o.project = "."
+        print(
+            "warning: --project omitted; pass --project <product-repo> pointing at the target product repo root, not the plugin directory",
+            file=sys.stderr,
+        )
+    if os.path.realpath(o.project) == os.path.realpath(plugin_root()):
+        print(
+            "warning: --project resolved to the flowingstack plugin directory; pass --project <product-repo> pointing at the target product repo root",
+            file=sys.stderr,
+        )
     u = shutil.disk_usage(o.project)
     disk = o.disk_percent if o.disk_percent is not None else 100 * u.used / u.total
     rows = load_checks(os.path.join(plugin_root(), "doctor.tsv"))

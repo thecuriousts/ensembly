@@ -33,6 +33,8 @@ An installed copy and a pinned repo copy can both be in the index. Different con
 
 `origin` is `seed`, `refresh`, or `hand`. A refresh may add a row and may mark a row `removed`. It leaves a `hand` row unchanged. It does not delete rows.
 
+Shipped `hand` patterns in `rules/entries.tsv` cover common engineering intents such as `bug fix`, `ui polish`, `pr review`, `fix bugs`, and `board polish`. An intent such as `fix board polish bugs` matches those rows and routes to `liturgy-workflow`.
+
 The route record is a JSON object. Its fields are in `rules/schema.json`. An operator stores that object in the Ensembly record envelope `ext` bag, or as a pulse memory row.
 
 ## Refresh
@@ -45,13 +47,15 @@ Copy `prompts/refresh.prompt.md` into the repo where you work. Run it in Cursor,
 python3 check.py refresh --root cursor-user=<user skills> --root cursor-plugin-cache=<plugin cache>
 ```
 
-A label is `cursor-user`, `claude-user`, `agents-user`, `cursor-project`, or `cursor-plugin-cache`. A cache label may also end in `plugins-cache`, for example `agent-plugins-cache`. The command prints `missing-root: <label>` when that directory is absent. It does not invent rows for it. A publisher named `p10ns11y` or `thecuriousts` is `own-plugin`. Every other publisher in the cache is `marketplace`.
+A label is `cursor-user`, `claude-user`, `agents-user`, `cursor-project`, or `cursor-plugin-cache`. A cache label may also end in `plugins-cache`, for example `agent-plugins-cache`. The command prints `missing-root: <label>` when that directory is absent. It does not invent rows for it. A publisher named `p10ns11y` or `thecuriousts` is `own-plugin`. Every other publisher in the cache is `marketplace`. When two cache layouts produce the same labeled path or the same selection key, refresh keeps one row. The kept copy is the higher quality row, then a clear license, then the later content hash.
 
 An Agent Plugins 1.1 package is found by its root plugin.json. Read the name and the license from that file when `.cursor-plugin/plugin.json` is absent. When both files exist, `.cursor-plugin/plugin.json` wins. A manifest is accepted with or without `$schema`. Skills stay in `skills/`. A root `hooks.json` that names the Agent Plugins 1.1.0 schema is printed as `hooks: <plugin> 1.1.0`. That line is not an index column.
 
 The command reads `rules/active-work.tsv`. A skill fits when its id contains every content word of one work row. It also needs a description of eight words and two steps or a code block. One copy wins. The others are `duplicate of <winner root>`. A winner with a self-contained script becomes `ported/<skill-id>/` when the license is clear. An unclear marketplace license is `port blocked: license` and is not copied.
 
 A path stored in the index is the label plus the skill path. It is not a home path. The command follows symlinks. It skips a name that ends in `.bak`. It skips a directory named `reference`. It does not write `reference/`. It does not add a guard row per skill. A second run with no file change prints `diff empty`.
+
+Labeled refresh also writes routing rows for each `keep` or `convert` skill. It adds a `refresh` forest when that skill is not already an entry, a `refresh` intent pattern from the skill id, and a `refresh` `next` row to `stop` when needed. It leaves every `hand` row unchanged.
 
 A plain `--root <skills root>` still indexes one skills tree as `installed` or `pinned`. Pass `--harness cursor`, `grok`, `claude`, or `codex` when that path does not name the harness.
 
@@ -90,5 +94,5 @@ python3 check.py ablate --intent "layered verification" --drop-entry "layered ve
 ```
 
 - `export-graph` validates the tables and graph soundness (no cycles, no dead ends, no unreachable edges), then prints byte-stable `graph-export.v1` JSON.
-- `verify-overlay` checks `overlays/*/overlay.json` (`liturgy-overlay.v1`) SHA-256 digests and optionally diffs mirrored files against a local checkout.
+- `verify-overlay` checks `overlays/*/overlay.json` (`liturgy-overlay.v1`) SHA-256 digests and optionally diffs mirrored files against a local checkout. When `--against` is omitted, it prints a manifest-only note and still prints `overlay ok` when the manifest hashes match. Pass `--against <repo>` to check upstream drift.
 - `ablate` runs read-only in-memory routing with one entry, edge, or forest removed and prints `liturgy-ablation.v1` JSON showing `changed` or `unchanged`.

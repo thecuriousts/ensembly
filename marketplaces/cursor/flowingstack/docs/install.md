@@ -25,7 +25,7 @@ flowchart TD
 | Step | Command | Fails when |
 |---|---|---|
 | install | Cursor marketplace | entry has fields past name source description |
-| setup | `scripts/doctor --project .` | required item missing |
+| setup | `scripts/doctor --project .` | required item missing. Omit `--project`, or point it at the plugin directory, and doctor warns that `--project` must be the product repo root |
 | rails | `bin/flowingstack-doctor` | manifests disagree or an install is broken; offline exits 0 |
 | sync | `scripts/sync-from-upstream` | drift, bad pin or source |
 | check | `scripts/check` | any check fails |

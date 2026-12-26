@@ -1039,5 +1039,218 @@ class ArchifyLiteRegistrationTest(unittest.TestCase):
         self.assertEqual(check.check_graph_soundness(load_tables(ROOT)), [])
 
 
+class RefreshRoutingTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name) / "liturgy"
+        shutil.copytree(ROOT / "rules", self.data / "rules")
+        shutil.copytree(ROOT / "index", self.data / "index")
+        (self.data / "rules" / "active-work.tsv").write_text(
+            "work\nnote route\ncount lines\nmeasure lines\n",
+            encoding="utf-8",
+        )
+        self.user = ROOT / "fixtures" / "cursor-user"
+        self.cache = Path(self.tmp.name) / "cache"
+        shutil.copytree(ROOT / "fixtures" / "cursor-plugin-cache", self.cache)
+        blocked = self.cache / "cursor-public" / "measure-plugin" / "abc"
+        skill = blocked / "skills" / "measure-lines"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\n"
+            "name: measure-lines\n"
+            "description: Write a workflow that measures lines in one block of text.\n"
+            "---\n\n"
+            "1. Read the text.\n"
+            "2. Measure the lines.\n",
+            encoding="utf-8",
+        )
+        (skill / "scripts").mkdir()
+        (skill / "scripts" / "measure_lines.py").write_text(
+            "def measure_lines(text):\n    return len(text.splitlines())\n",
+            encoding="utf-8",
+        )
+        (blocked / ".cursor-plugin").mkdir()
+        (blocked / ".cursor-plugin" / "plugin.json").write_text(
+            '{"name": "measure-lines"}\n',
+            encoding="utf-8",
+        )
+        self.hand_entries = [
+            line
+            for line in (self.data / "rules" / "entries.tsv").read_text(encoding="utf-8").splitlines()
+            if line.endswith("\thand")
+        ]
+        self.hand_forests = [
+            line
+            for line in (self.data / "rules" / "forests.tsv").read_text(encoding="utf-8").splitlines()
+            if line.endswith("\thand")
+        ]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _refresh(self):
+        argv = [
+            "refresh",
+            "--data",
+            str(self.data),
+            "--root",
+            f"cursor-user={self.user}",
+            "--root",
+            f"cursor-plugin-cache={self.cache}",
+        ]
+        out = StringIO()
+        with redirect_stdout(out):
+            code = check.main(argv)
+        return code, out.getvalue()
+
+    def test_keep_and_convert_skills_gain_refresh_routes(self):
+        code, out = self._refresh()
+        self.assertEqual(code, 0, out)
+        entries = (self.data / "rules" / "entries.tsv").read_text(encoding="utf-8")
+        forests = (self.data / "rules" / "forests.tsv").read_text(encoding="utf-8")
+        nxt = (self.data / "rules" / "next.tsv").read_text(encoding="utf-8")
+        self.assertIn("note route\tnote-route\tnote-route\tactive\trefresh", entries)
+        self.assertIn("count lines\tcount-lines\tcount-lines\tactive\trefresh", entries)
+        self.assertNotIn("measure lines\t", entries)
+        self.assertIn("note-route\tnote-route\t", forests)
+        self.assertIn("count-lines\tcount-lines\t", forests)
+        self.assertIn("note-route\tsummit\tstop\tactive\trefresh", nxt)
+        self.assertIn("count-lines\tsummit\tstop\tactive\trefresh", nxt)
+        self.assertEqual(check.index_hash_findings(self.data), [])
+
+    def test_hand_rows_stay_untouched_after_refresh(self):
+        code, out = self._refresh()
+        self.assertEqual(code, 0, out)
+        entries = (self.data / "rules" / "entries.tsv").read_text(encoding="utf-8").splitlines()
+        forests = (self.data / "rules" / "forests.tsv").read_text(encoding="utf-8").splitlines()
+        for line in self.hand_entries:
+            self.assertIn(line, entries)
+        for line in self.hand_forests:
+            self.assertIn(line, forests)
+
+    def test_refresh_routing_is_idempotent(self):
+        code, out = self._refresh()
+        self.assertEqual(code, 0, out)
+        files = {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()}
+        again, text = self._refresh()
+        self.assertEqual(again, 0, text)
+        self.assertEqual(text.strip(), "diff empty")
+        self.assertEqual(
+            files,
+            {path: path.read_bytes() for path in self.data.rglob("*") if path.is_file()},
+        )
+
+
+class EngineeringIntentRouteTest(unittest.TestCase):
+    def _route(self, intent):
+        tables = load_tables(ROOT)
+        stored = (ROOT / "index" / "index_hash").read_text(encoding="utf-8").strip()
+        return check.route_intent(tables, intent, stored, "laptop-1")
+
+    def test_fix_board_polish_bugs_routes_cleanly(self):
+        record, how = self._route("fix board polish bugs")
+        self.assertEqual(how, "match")
+        self.assertEqual(record["forest"], "product")
+        self.assertEqual(record["entry"], "liturgy-workflow")
+        self.assertNotIn("fallback", record)
+
+    def test_common_engineering_intents_route(self):
+        for intent in ("please bug fix this", "ui polish on the board", "pr review for the change"):
+            with self.subTest(intent):
+                record, how = self._route(intent)
+                self.assertEqual(how, "match")
+                self.assertEqual(record["entry"], "liturgy-workflow")
+
+    def test_route_command_accepts_fix_board_polish_bugs(self):
+        out = StringIO()
+        err = StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = check.main(
+                ["route", "--intent", "fix board polish bugs", "--host", "laptop-1"]
+            )
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        record = json.loads(out.getvalue())
+        self.assertEqual(record["entry"], "liturgy-workflow")
+        self.assertEqual(err.getvalue(), "")
+
+
+class LabeledPathDedupeTest(unittest.TestCase):
+    def test_two_cache_layouts_keep_one_labeled_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = copy_liturgy(tmp)
+            cache = Path(tmp) / "cache"
+            shutil.copytree(ROOT / "fixtures" / "cursor-plugin-cache", cache)
+            mirror = cache / "other-public" / "count-lines-mirror"
+            shutil.copytree(cache / "cursor-public" / "count-plugin", mirror)
+            argv = [
+                "refresh",
+                "--data",
+                str(data),
+                "--root",
+                f"cursor-plugin-cache={cache}",
+            ]
+            first = StringIO()
+            with redirect_stdout(first):
+                code = check.main(argv)
+            self.assertEqual(code, 0, first.getvalue())
+            findings = check.validate_root(data)
+            self.assertFalse(
+                any(item.startswith("duplicate-name:") for item in findings),
+                findings,
+            )
+            self.assertEqual(findings, [])
+            index = (data / "index" / "skills.tsv").read_text(encoding="utf-8")
+            labeled = (
+                "cursor-plugin-cache/marketplace/count-lines/"
+                "skills/count-lines/SKILL.md"
+            )
+            self.assertEqual(index.count(labeled), 1)
+            selection = (data / "rules" / "selection.tsv").read_text(encoding="utf-8")
+            self.assertEqual(
+                selection.count(
+                    "count-lines\tmarketplace\tcursor\t"
+                    "cursor-plugin-cache/marketplace/count-lines/skills/count-lines\t"
+                ),
+                1,
+            )
+            files = {path: path.read_bytes() for path in data.rglob("*") if path.is_file()}
+            second = StringIO()
+            with redirect_stdout(second):
+                again = check.main(argv)
+            self.assertEqual(again, 0, second.getvalue())
+            self.assertEqual(second.getvalue().strip(), "diff empty")
+            self.assertEqual(
+                files,
+                {path: path.read_bytes() for path in data.rglob("*") if path.is_file()},
+            )
+
+
+class VerifyOverlayWarningTest(unittest.TestCase):
+    def test_omitted_against_prints_manifest_only_note(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            code = check.main(["verify-overlay", "--overlay", "visualizer"])
+        text = out.getvalue()
+        self.assertEqual(code, 0, text)
+        self.assertIn("overlay ok", text)
+        self.assertIn("manifest-only", text)
+        self.assertIn("--against", text)
+
+    def test_against_skips_the_manifest_only_note(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            code = check.main(
+                [
+                    "verify-overlay",
+                    "--overlay",
+                    "visualizer",
+                    "--against",
+                    str(ROOT),
+                ]
+            )
+        self.assertNotIn("manifest-only", out.getvalue())
+        self.assertIn(code, (0, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

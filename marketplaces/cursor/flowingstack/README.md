@@ -126,7 +126,9 @@ The job-search pack (opportunity-finder) is off by default. It is built only wit
 
 ## Usage
 
-`scripts/doctor --project .` reports missing setup. Required rows fail the run. pstack, craft, and host aliases are optional: a miss prints `optional` and does not fail. Add them with `/add-plugin pstack` and `/add-plugin craft` when you want those checks. Write host aliases in `AGENTS.md` or `docs/host-aliases.md` as `laptop-1`, `laptop-2`, or `mac-mini`.
+`scripts/doctor --project .` reports missing setup. Required rows fail the run. pstack, craft, and host aliases are optional: a miss prints `optional` and does not fail. Add them with `/add-plugin pstack` and `/add-plugin craft` when you want those checks. Write host aliases in `AGENTS.md` or `docs/host-aliases.md` as `laptop-1`, `laptop-2`, or `mac-mini`. Pass `--project` as the product repo root. If `--project` is omitted, or if it resolves to the flowingstack plugin directory, doctor prints a warning and still runs the checks.
+
+Liturgy Workflow refresh writes `refresh` routing rows for each selected `keep` or `convert` skill, and it leaves `hand` rows unchanged. Shipped liturgy `hand` patterns route common engineering intents such as `fix board polish bugs`. `python3 liturgy-workflow/check.py verify-overlay` without `--against` is a manifest-only check and prints a note to pass `--against <repo>` for upstream drift.
 
 For one change: `intelli-route` picks at most four skills, `task-contract` writes the contract, the work runs, `grill` reviews it, and `run-ledger` records the run. Freeze cases with `eval-freeze`. Ship after `scripts/check --src <upstream>` and [references/verify.md](references/verify.md) pass.
 
