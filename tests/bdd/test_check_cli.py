@@ -90,6 +90,23 @@ class NewCliCommandsBdd(unittest.TestCase):
         result = run_check("verify-overlay", "--overlay", "visualizer")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("overlay ok", result.stdout)
+        self.assertIn("manifest-only", result.stdout)
+        self.assertIn("--against", result.stdout)
+
+    def test_given_board_polish_intent_when_route_runs_then_product_forest_matches(self):
+        """Given a board polish bug intent. When route runs. Then the product forest matches."""
+        result = run_check(
+            "route",
+            "--intent",
+            "fix board polish bugs",
+            "--host",
+            "laptop-1",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = json.loads(result.stdout)
+        self.assertEqual(record["forest"], "product")
+        self.assertEqual(record["entry"], "liturgy-workflow")
+        self.assertNotIn("fallback", record)
 
     def test_given_layered_entry_when_ablated_then_route_delta_is_changed(self):
         """Given a matched intent. When its entry row is ablated. Then delta is changed and files stay untouched."""

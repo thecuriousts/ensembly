@@ -347,6 +347,93 @@ def _guard_row(skill_id):
     }
 
 
+def intent_pattern_for_skill(skill_id):
+    return " ".join(part for part in re.split(r"[-_]+", skill_id) if part)
+
+
+def _pattern_overlaps(pattern, existing):
+    tokens = _tokens(pattern)
+    for other in existing:
+        other_tokens = _tokens(other)
+        if tokens <= other_tokens or other_tokens <= tokens:
+            return True
+    return False
+
+
+def sync_refresh_routes(forests, entries, next_rows, skill_ids):
+    forests = [dict(row) for row in forests]
+    entries = [dict(row) for row in entries]
+    next_rows = [dict(row) for row in next_rows]
+    forests_by_entry = {
+        row["entry_skill"]: row
+        for row in forests
+        if row.get("status", "active") == "active"
+    }
+    forest_names = {row["forest"] for row in forests}
+    patterns = [row["intent_pattern"] for row in entries]
+    active_patterns = [
+        row["intent_pattern"]
+        for row in entries
+        if row.get("status", "active") == "active"
+    ]
+    next_keys = {(row["from_skill"], row["condition"]) for row in next_rows}
+    active_next_from = {
+        row["from_skill"]
+        for row in next_rows
+        if row.get("status", "active") == "active"
+    }
+    for skill_id in sorted(skill_ids):
+        forest_row = forests_by_entry.get(skill_id)
+        if forest_row is None:
+            forest_name = skill_id
+            if forest_name in forest_names or not ID_TEXT.fullmatch(skill_id):
+                continue
+            forest_row = {
+                "forest": forest_name,
+                "entry_skill": skill_id,
+                "purpose": f"Route intents that name {skill_id}.",
+                "summit_proof": f"The walk names {skill_id}.",
+                "status": "active",
+                "origin": "refresh",
+            }
+            forests.append(forest_row)
+            forest_names.add(forest_name)
+            forests_by_entry[skill_id] = forest_row
+        pattern = intent_pattern_for_skill(skill_id)
+        if (
+            INTENT_TEXT.fullmatch(pattern)
+            and pattern not in patterns
+            and not _pattern_overlaps(pattern, active_patterns)
+        ):
+            entries.append(
+                {
+                    "intent_pattern": pattern,
+                    "forest": forest_row["forest"],
+                    "entry_skill": skill_id,
+                    "status": "active",
+                    "origin": "refresh",
+                }
+            )
+            patterns.append(pattern)
+            active_patterns.append(pattern)
+        if skill_id not in active_next_from and (skill_id, "summit") not in next_keys:
+            next_rows.append(
+                {
+                    "from_skill": skill_id,
+                    "condition": "summit",
+                    "to_skill": "stop",
+                    "status": "active",
+                    "origin": "refresh",
+                }
+            )
+            next_keys.add((skill_id, "summit"))
+            active_next_from.add(skill_id)
+    forests.sort(key=lambda row: row["forest"])
+    entries.sort(key=lambda row: row["intent_pattern"])
+    next_rows.sort(key=lambda row: (row["from_skill"], row["condition"]))
+    return forests, entries, next_rows
+
+
 def apply_refresh(data_root, roots, source):
     data_root = Path(data_root)
     found = []
@@ -381,6 +468,10 @@ def apply_refresh(data_root, roots, source):
     for name, skill_fields in fields.items():
         maker = _guard_row if name == "guards" else None
         updated[name] = refresh_rules(loaded[name][1], present, skill_fields, maker, new_ids)
+    found_ids = {row["id"] for row in found}
+    updated["forests"], updated["entries"], updated["next"] = sync_refresh_routes(
+        updated["forests"], updated["entries"], updated["next"], found_ids
+    )
     diffs = []
     for name in ("skills", "forests", "entries", "next", "guards"):
         spec = TABLES[name]
@@ -1327,6 +1418,52 @@ def _publisher(name):
     return "marketplace", "marketplace"
 
 
+def _found_rank(item):
+    quality = item.get("quality")
+    if quality is None:
+        quality = _quality(item.get("description", ""), item.get("body", ""))
+    return (
+        quality,
+        1 if item.get("license") == "clear" else 0,
+        item.get("content_hash", ""),
+        item.get("root", ""),
+        item.get("description", ""),
+    )
+
+
+def _keep_better(store, order, key, item):
+    current = store.get(key)
+    if current is None:
+        store[key] = item
+        order.append(key)
+        return
+    if _found_rank(item) > _found_rank(current):
+        store[key] = item
+
+
+def dedupe_found_skills(rows):
+    by_skill = {}
+    skill_order = []
+    for item in rows:
+        _keep_better(
+            by_skill,
+            skill_order,
+            (item["id"], item["harness"], item["source"], item["path"]),
+            item,
+        )
+    by_select = {}
+    select_order = []
+    for skill_key in skill_order:
+        item = by_skill[skill_key]
+        _keep_better(
+            by_select,
+            select_order,
+            (item["id"], item["source"], item["harness"], item.get("root", "")),
+            item,
+        )
+    return [by_select[key] for key in select_order]
+
+
 def discover_labeled(root, label, harness):
     root = Path(root)
     rows = []
@@ -1345,7 +1482,7 @@ def discover_labeled(root, label, harness):
             item = _skill_item(path, f"{label}/{rel}", source, harness, label, "", root)
             if item:
                 rows.append(item)
-    return rows, notes
+    return dedupe_found_skills(rows), notes
 
 
 def _inside_skill(skill, stop):
@@ -1650,6 +1787,7 @@ def apply_labeled_refresh(data_root, scans):
         found_rows, found_notes = discover_labeled(skills_root, label, harness)
         found.extend(found_rows)
         notes.extend(found_notes)
+    found = dedupe_found_skills(found)
     work = _load_work(data_root)
     selection = decide_selection(found, work)
     by_port = {}
@@ -1695,6 +1833,14 @@ def apply_labeled_refresh(data_root, scans):
     updated = {"skills": index_rows}
     for name, skill_fields in fields.items():
         updated[name] = refresh_rules(loaded[name][1], present, skill_fields, None, set())
+    selected = {
+        row["skill"]
+        for row in selection
+        if row["decision"] in ("keep", "convert") and row["skill"] in present
+    }
+    updated["forests"], updated["entries"], updated["next"] = sync_refresh_routes(
+        updated["forests"], updated["entries"], updated["next"], selected
+    )
     diffs = []
     for name in ("skills", "forests", "entries", "next", "guards"):
         spec = TABLES[name]
@@ -1835,6 +1981,10 @@ def run_verify_overlay(argv):
     if findings:
         print(f"findings {len(findings)}")
         return 1
+    if args.against is None:
+        print(
+            "note: manifest-only check; pass --against <repo> to check upstream drift"
+        )
     print("overlay ok")
     return 0
 

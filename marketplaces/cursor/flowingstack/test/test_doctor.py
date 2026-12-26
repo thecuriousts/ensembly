@@ -242,6 +242,23 @@ class Doctor(unittest.TestCase):
         self.doc("--init")
         self.assertEqual(tree(self.t.name), before)
 
+    def test_omitted_project_warns_to_pass_product_repo(self):
+        code, out = run("doctor", "--plugins-dir", self.plug, "--disk-percent", "33",
+                        env={"FLOWINGSTACK_DOCTOR": None})
+        self.assertIn("warning:", out)
+        self.assertIn("--project", out)
+        self.assertIn("product", out)
+        self.assertIn(code, (0, 1))
+
+    def test_plugin_directory_as_project_warns(self):
+        code, out = run("doctor", "--project", ROOT, "--plugins-dir", self.plug, "--disk-percent", "33",
+                        env={"FLOWINGSTACK_DOCTOR": None})
+        self.assertIn("warning:", out)
+        self.assertIn("--project", out)
+        self.assertIn("product", out)
+        self.assertIn("plugin", out)
+        self.assertIn(code, (0, 1))
+
     def test_source_has_no_write_path(self):
         src = read(os.path.join(ROOT, "scripts", "doctor"))
         self.assertIsNone(re.search(r"open\([^)]*['\"][wax]", src))
