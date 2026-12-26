@@ -1215,13 +1215,7 @@ def _load_table_file(path, columns):
     return parse_tsv(path.read_text(encoding="utf-8"), columns)
 
 
-def validate_root(root, user_dir=None):
-    root = Path(root)
-    user_dir = resolve_user_dir(root, user_dir)
-    schema_path = root / "rules" / "schema.json"
-    if not schema_path.is_file():
-        return ["missing-file: rules/schema.json"]
-    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+def _schema_findings(schema):
     findings = []
     for name, spec in TABLES.items():
         got = schema.get("tables", {}).get(name, {})
@@ -1229,68 +1223,98 @@ def validate_root(root, user_dir=None):
             findings.append(f"bad-schema: {name}")
         if got.get("file") != spec["file"]:
             findings.append(f"bad-schema: {name} file")
-    shipped = {}
+    return findings
+
+
+def _load_tables_at(path_for, bad_prefix=""):
+    findings = []
+    tables = {}
     for name, spec in TABLES.items():
-        path = root / spec["file"]
+        path = path_for(spec["file"])
         if not path.is_file():
             findings.append(f"missing-file: {spec['file']}")
-            shipped[name] = []
+            tables[name] = []
             continue
         try:
-            shipped[name] = _load_table_file(path, spec["columns"])
+            tables[name] = _load_table_file(path, spec["columns"])
         except ValueError as exc:
-            findings.append(f"bad-row: {spec['file']}: {exc}")
-            shipped[name] = []
-    findings.extend(validate_tables(schema, shipped))
-    for row in shipped["skills"]:
+            findings.append(f"bad-row: {bad_prefix}{spec['file']}: {exc}")
+            tables[name] = []
+    return tables, findings
+
+
+def _reference_skill_findings(root, skills, inspect_tree=True):
+    findings = []
+    for row in skills:
         if row.get("source") != "reference":
             continue
-        path = root / row["path"]
+        path = Path(root) / row["path"]
         if not path.is_file():
             findings.append(f"missing-file: {row['path']}")
+            continue
+        if not inspect_tree:
             continue
         skill_dir = path.parent
         findings.extend(skill_tree_findings(skill_dir))
         findings.extend(overlay_manifest_findings(skill_dir))
         if skill_tree_hash(skill_dir) != row["content_hash"]:
             findings.append(f"bad-hash: {row['id']}")
+    return findings
+
+
+def _user_selection_findings(user_dir):
+    selection_path = Path(user_dir) / SELECTION_SPEC["file"]
+    if not selection_path.is_file():
+        return []
+    try:
+        rows = parse_tsv(
+            selection_path.read_text(encoding="utf-8"),
+            SELECTION_SPEC["columns"],
+        )
+    except ValueError as exc:
+        return [f"bad-row: user {SELECTION_SPEC['file']}: {exc}"]
+    return _validate_selection(rows, user_dir)
+
+
+def _user_layer_findings(root, user_dir, schema):
+    findings = list(user_index_hash_findings(user_dir))
+    layered, load_findings = _load_tables_at(
+        lambda rel: layered_path(root, user_dir, rel),
+        bad_prefix="user ",
+    )
+    findings.extend(load_findings)
+    findings.extend(validate_tables(schema, layered))
+    findings.extend(_user_selection_findings(user_dir))
+    findings.extend(
+        _reference_skill_findings(root, layered.get("skills", []), inspect_tree=False)
+    )
+    return findings
+
+
+def _decision_findings(root):
+    decision_path = Path(root) / "index" / "last-decision.json"
+    if not decision_path.is_file():
+        return []
+    return validate_decision(json.loads(decision_path.read_text(encoding="utf-8")))
+
+
+def validate_root(root, user_dir=None):
+    root = Path(root)
+    user_dir = resolve_user_dir(root, user_dir)
+    schema_path = root / "rules" / "schema.json"
+    if not schema_path.is_file():
+        return ["missing-file: rules/schema.json"]
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    findings = _schema_findings(schema)
+    shipped, load_findings = _load_tables_at(lambda rel: root / rel)
+    findings.extend(load_findings)
+    findings.extend(validate_tables(schema, shipped))
+    findings.extend(_reference_skill_findings(root, shipped["skills"]))
     findings.extend(_validate_extra(root, schema))
     findings.extend(index_hash_findings(root))
     if user_layer_present(user_dir):
-        findings.extend(user_index_hash_findings(user_dir))
-        layered = {}
-        for name, spec in TABLES.items():
-            path = layered_path(root, user_dir, spec["file"])
-            if not path.is_file():
-                findings.append(f"missing-file: {spec['file']}")
-                layered[name] = []
-                continue
-            try:
-                layered[name] = _load_table_file(path, spec["columns"])
-            except ValueError as exc:
-                findings.append(f"bad-row: user {spec['file']}: {exc}")
-                layered[name] = []
-        findings.extend(validate_tables(schema, layered))
-        selection_path = user_dir / SELECTION_SPEC["file"]
-        if selection_path.is_file():
-            try:
-                rows = parse_tsv(
-                    selection_path.read_text(encoding="utf-8"),
-                    SELECTION_SPEC["columns"],
-                )
-            except ValueError as exc:
-                findings.append(f"bad-row: user {SELECTION_SPEC['file']}: {exc}")
-            else:
-                findings.extend(_validate_selection(rows, user_dir))
-        for row in layered["skills"]:
-            if row.get("source") != "reference":
-                continue
-            path = root / row["path"]
-            if not path.is_file():
-                findings.append(f"missing-file: {row['path']}")
-    decision_path = root / "index" / "last-decision.json"
-    if decision_path.is_file():
-        findings.extend(validate_decision(json.loads(decision_path.read_text(encoding="utf-8"))))
+        findings.extend(_user_layer_findings(root, user_dir, schema))
+    findings.extend(_decision_findings(root))
     return findings
 
 

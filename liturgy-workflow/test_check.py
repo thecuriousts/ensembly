@@ -527,6 +527,79 @@ class RootTest(unittest.TestCase):
             findings = check.validate_root(root)
             self.assertTrue(any(item.startswith("bad-hash:") for item in findings))
 
+    def test_missing_schema_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            (root / "rules" / "schema.json").unlink()
+            self.assertEqual(
+                check.validate_root(root),
+                ["missing-file: rules/schema.json"],
+            )
+
+    def test_bad_schema_columns_and_file_are_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            schema_path = root / "rules" / "schema.json"
+            schema = json.loads(schema_path.read_text(encoding="utf-8"))
+            schema["tables"]["skills"]["columns"] = ["id"]
+            schema["tables"]["forests"]["file"] = "rules/other.tsv"
+            schema_path.write_text(json.dumps(schema), encoding="utf-8")
+            findings = check.validate_root(root)
+            self.assertIn("bad-schema: skills", findings)
+            self.assertIn("bad-schema: forests file", findings)
+
+    def test_missing_table_and_bad_row_are_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            (root / "rules" / "guards.tsv").unlink()
+            (root / "index" / "skills.tsv").write_text("id\tharness\n", encoding="utf-8")
+            findings = check.validate_root(root)
+            self.assertIn("missing-file: rules/guards.tsv", findings)
+            self.assertTrue(any(item.startswith("bad-row: index/skills.tsv:") for item in findings))
+
+    def test_missing_reference_skill_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            skill = root / "reference" / "skills" / "liturgy-workflow" / "SKILL.md"
+            skill.unlink()
+            findings = check.validate_root(root)
+            self.assertIn(
+                "missing-file: reference/skills/liturgy-workflow/SKILL.md",
+                findings,
+            )
+
+    def test_last_decision_record_is_validated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            (root / "index" / "last-decision.json").write_text(
+                json.dumps({"kind": "nope"}),
+                encoding="utf-8",
+            )
+            findings = check.validate_root(root)
+            self.assertTrue(any(item.startswith("bad-record:") for item in findings))
+
+    def test_user_layer_bad_rows_are_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_liturgy(tmp)
+            user = root / "user"
+            (user / "index").mkdir(parents=True)
+            (user / "rules").mkdir(parents=True)
+            for rel in (
+                "index/skills.tsv",
+                "rules/forests.tsv",
+                "rules/entries.tsv",
+                "rules/next.tsv",
+                "rules/guards.tsv",
+            ):
+                (user / rel).write_text((root / rel).read_text(encoding="utf-8"), encoding="utf-8")
+            digest = check.routing_index_hash(user)
+            (user / "index" / "index_hash").write_text(digest + "\n", encoding="utf-8")
+            (user / "rules" / "selection.tsv").write_text("skill\tsource\n", encoding="utf-8")
+            findings = check.validate_root(root)
+            self.assertTrue(
+                any(item.startswith("bad-row: user rules/selection.tsv:") for item in findings)
+            )
+
     def test_default_skill_names_the_project_init_contract(self):
         skill = (
             ROOT / "reference" / "skills" / "liturgy-workflow" / "SKILL.md"
