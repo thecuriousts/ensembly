@@ -55,7 +55,7 @@ SkillLoad ≔ description-match ∨ /pstack-map
 
 | Move into this repo | Keep upstream | Skip on Grok |
 |---------------------|---------------|--------------|
-| this map + HITL override | 21 principles, 22 playbooks, unslop, how, why, architect, arena, swarm, … | Graphite merge-when-ready, benny, overnight yolo land, automate-me, make-bot-ui |
+| this map + HITL override | 24 principles, 22 playbooks, unslop, how, why, architect, arena, swarm, … | Graphite merge-when-ready, benny, overnight yolo land, automate-me, make-bot-ui |
 
 Worth copying later only if: (1) pstack is **not** installable on the host, **and** (2) one leaf has no house owner. Then copy **one** file, keep Lauren Tan copyright, SHA in NOTICE. Default: **do not copy**.
 
@@ -83,8 +83,10 @@ Worth copying later only if: (1) pstack is **not** installable on the host, **an
 | interrogate | review + adversarial-audit |
 | babysit | pr-babysit |
 | shipping | tidy-commit-push; PR body is a picture, a before and an after, then door and blast radius; **no** auto-push |
-| autonomous / orchestrate / autopilot-* | CG budgets; HITL on land |
+| autonomous / autopilot-* | CG budgets; HITL on land |
+| opening-a-pr | tidy-commit-push; ready PR; **no** auto-land |
 | authoring a skill | portable-skill-author + skill-design-principles |
+| figure-it-out | CG PLAN + VERIFY when no playbook fits |
 | session pickup / pause | agent-orchestrator resume (gap only) |
 | worktree cleanup | git-worktrees |
 | unslop / technical-writing | unslop if installed; else short formal English |

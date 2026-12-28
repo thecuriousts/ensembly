@@ -20,6 +20,8 @@ flowchart LR
   class up,sync,dest task
 ```
 
+Pstack map snapshot: [cursor/plugins](https://github.com/cursor/plugins/tree/aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb/pstack) `aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb`. Copyright (c) 2026 Lauren Tan. MIT. Bodies stay upstream.
+
 | Repo | Commit | Path | Dest |
 |---|---|---|---|
 """
@@ -49,8 +51,16 @@ def rewrites(root, f):
     return rows
 
 
-def apply(w, rows):
+def apply(w, rows, root):
     for dest, old, new in rows:
+        if old == "*":
+            if dest not in w:
+                continue
+            src = os.path.join(root, new)
+            if os.path.isabs(new) or ".." in new.split("/") or not os.path.isfile(src):
+                raise RuntimeError(f"rewrite {dest}: overlay {new} missing")
+            w[dest] = (open(src, "rb").read(), w[dest][1])
+            continue
         if dest in w and old.encode() in w[dest][0]:
             w[dest] = (w[dest][0].replace(old.encode(), new.encode()), w[dest][1])
         elif dest in w:
@@ -119,7 +129,7 @@ def main():
     seen = set()
     try:
         for repo, sha, path, dest in rows:
-            w = apply(want(o.src, sha, path, dest), rw)
+            w = apply(want(o.src, sha, path, dest), rw, root)
             seen |= set(w)
             if o.check:
                 h = have(root, dest)

@@ -106,6 +106,16 @@ class Sync(unittest.TestCase):
         self.assertIn("| skills/harvest/SKILL.md | `harvest` | `reap` |", read(os.path.join(self.root, "NOTICE.md")))
         self.assertEqual(self.sync("--check")[0], 0)
 
+    def test_overlay_replaces_file(self):
+        os.makedirs(os.path.join(self.root, "overlays"), exist_ok=True)
+        with open(os.path.join(self.root, "overlays", "harvest.md"), "w") as f:
+            f.write("overlay\n")
+        self.rewrite("skills/harvest/SKILL.md\t*\toverlays/harvest.md\n")
+        code, out = self.sync()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(read(os.path.join(self.root, "skills", "harvest", "SKILL.md")), "overlay\n")
+        self.assertEqual(self.sync("--check")[0], 0)
+
     def test_stale_rewrite_refused(self):
         self.rewrite("skills/harvest/SKILL.md\tsow\treap\n")
         code, out = self.sync()
