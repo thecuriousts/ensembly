@@ -8,6 +8,8 @@ flowchart LR
   class up,sync,dest task
 ```
 
+Pstack map snapshot: [cursor/plugins](https://github.com/cursor/plugins/tree/aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb/pstack) `aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb`. Copyright (c) 2026 Lauren Tan. MIT. Bodies stay upstream.
+
 | Repo | Commit | Path | Dest |
 |---|---|---|---|
 | p10ns11y/plugins | `be043b2ee1f7e52b441837b0aa0dfe13d634c724` | tstack/skills/capture-calendar | skills/capture-calendar |
@@ -37,3 +39,8 @@ flowchart LR
 | skills/intelli-route/README.md | `](bot/intelli-route.md)` | `](https://github.com/p10ns11y/plugins/blob/be043b2ee1f7e52b441837b0aa0dfe13d634c724/intelli-route/bot/intelli-route.md)` |
 | skills/tomato-loop/SKILL.md | `- Pick: **mission-map** ranks by impact; the top repo Do goes to **pstack-map** for handoff.` | `- Pick: **mission-map** ranks by impact; the top repo Do goes to **pstack-map** for handoff. Engineering PR loads craft then ub-mode, CRAP max 6, and each commit states why, what, and proof.` |
 | skills/tomato-loop/SKILL.md | `- Invariants go on the earliest layer: **trust-stack**. SI owns the write: **si**.` | `- Invariants go on the earliest layer: **trust-stack**. SI owns the write: **si**. Capture reads use capture-sweep, capture-mail, capture-calendar, capture-chat, and capture-pr.` |
+| skills/pstack-map/SKILL.md | `*` | `overlays/pstack-map/SKILL.md` |
+| skills/pstack-map/references/map.md | `*` | `overlays/pstack-map/references/map.md` |
+| skills/pstack-map/references/models.md | `*` | `overlays/pstack-map/references/models.md` |
+| skills/pstack-map/references/handover.md | `*` | `overlays/pstack-map/references/handover.md` |
+| skills/pstack-map/references/ub-mode.md | `*` | `overlays/pstack-map/references/ub-mode.md` |
