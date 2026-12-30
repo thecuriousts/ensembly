@@ -131,9 +131,47 @@ pub fn restore_dest_path(
     Ok(acc)
 }
 
+/// Resolve symlinks in the existing ancestors of `path`, leaving any symlink or
+/// not-yet-created tail components verbatim so the caller can still refuse them.
+fn resolve_existing_prefix(path: &Path) -> Result<PathBuf, String> {
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = path;
+    loop {
+        match fs::symlink_metadata(cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if let Some(name) = cursor.file_name() {
+                    suffix.push(name.to_os_string());
+                }
+            }
+            Ok(_) => {
+                let mut resolved = cursor.canonicalize().map_err(|e| e.to_string())?;
+                for name in suffix.iter().rev() {
+                    resolved.push(name);
+                }
+                return Ok(resolved);
+            }
+            Err(_) => {
+                if let Some(name) = cursor.file_name() {
+                    suffix.push(name.to_os_string());
+                }
+            }
+        }
+        match cursor.parent() {
+            Some(parent) => cursor = parent,
+            None => break,
+        }
+    }
+    Ok(path.to_path_buf())
+}
+
 /// Refuse when an existing path component under `base` is a symlink (would write through it).
 pub fn refuse_symlink_in_target(base: &Path, dest: &Path) -> Result<(), String> {
     let base = base.canonicalize().map_err(|e| e.to_string())?;
+    // Resolve the existing prefix of `dest` so a symlinked ancestor shared with
+    // `base` (e.g. macOS /var -> /private/var) compares equal after `base` is
+    // canonicalized. Symlinks under `base` stay in the relative path and are
+    // still refused by the walk below.
+    let dest = resolve_existing_prefix(dest)?;
     let rel = dest
         .strip_prefix(&base)
         .map_err(|_| "restore path not under --sources-to".to_string())?;
