@@ -61,6 +61,27 @@ fn verify_rejects_absolute_manifest_path() {
     assert!(!verify_bundle(&root).ok);
 }
 
+#[cfg(unix)]
+#[test]
+fn refuse_symlink_in_target_resolves_symlinked_ancestor() {
+    let dir = tempdir().unwrap();
+    let real = dir.path().join("real");
+    fs::create_dir_all(real.join("work")).unwrap();
+    let link = dir.path().join("link");
+    symlink(&real, &link).unwrap();
+
+    // base and dest share the link -> real ancestor (as macOS shares
+    // /var -> /private/var): the destination must be recognized as under base.
+    let base = link.join("work");
+    assert!(ensembly_bundle::refuse_symlink_in_target(&base, &base.join("sub/file.txt")).is_ok());
+
+    // A symlink at the leaf is still refused.
+    let leaf = base.join("leaf.txt");
+    symlink(dir.path().join("outside.txt"), &leaf).unwrap();
+    let err = ensembly_bundle::refuse_symlink_in_target(&base, &leaf).unwrap_err();
+    assert!(err.contains("symlink"), "{err}");
+}
+
 #[test]
 fn restore_refuses_symlink_escape() {
     let dir = tempdir().unwrap();
